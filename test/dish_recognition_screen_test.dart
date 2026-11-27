@@ -1,5 +1,6 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -25,6 +26,59 @@ class _UnavailableCameraDriver implements DishCameraDriver {
   @override
   CameraController createController(CameraDescription description) {
     throw UnimplementedError();
+  }
+}
+
+class _FakeCameraController extends CameraController {
+  _FakeCameraController({
+    required CameraDescription description,
+    required DeviceOrientation initialOrientation,
+    Size previewSize = const Size(1280, 720),
+  })  : _initialOrientation = initialOrientation,
+        _simulatedPreviewSize = previewSize,
+        super(description, ResolutionPreset.high, enableAudio: false);
+
+  final DeviceOrientation _initialOrientation;
+  final Size _simulatedPreviewSize;
+
+  @override
+  Future<void> initialize() async {
+    value = value.copyWith(
+      isInitialized: true,
+      previewSize: _simulatedPreviewSize,
+      deviceOrientation: _initialOrientation,
+    );
+  }
+
+  @override
+  Widget buildPreview() => const ColoredBox(color: Color(0xFF1F2937));
+}
+
+class _ReadyCameraDriver implements DishCameraDriver {
+  final DeviceOrientation deviceOrientation;
+  final Size previewSize;
+
+  const _ReadyCameraDriver({
+    this.deviceOrientation = DeviceOrientation.portraitUp,
+    this.previewSize = const Size(1280, 720),
+  });
+
+  static const _description = CameraDescription(
+    name: '0',
+    lensDirection: CameraLensDirection.back,
+    sensorOrientation: 90,
+  );
+
+  @override
+  Future<List<CameraDescription>> listCameras() async => const [_description];
+
+  @override
+  CameraController createController(CameraDescription description) {
+    return _FakeCameraController(
+      description: description,
+      initialOrientation: deviceOrientation,
+      previewSize: previewSize,
+    );
   }
 }
 
@@ -661,6 +715,140 @@ void main() {
 
           container.dispose();
         }
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+      },
+    );
+
+    test(
+      'DishCameraViewportGeometry maintains 1:1 sensor aspect without distortion or excessive zoom',
+      () {
+        final cases = [
+          // Tablet Landscape (16:9 stream in ~1.42 stage)
+          (w: 864.0, h: 608.0, ratio: 16 / 9),
+          // Tablet Landscape (4:3 stream)
+          (w: 864.0, h: 608.0, ratio: 4 / 3),
+          // Tablet Portrait (9:16 stream in ~450x1090 stage)
+          (w: 450.0, h: 1090.0, ratio: 9 / 16),
+          // Phone Portrait (9:16 stream in ~362x330 stage)
+          (w: 362.0, h: 330.0, ratio: 9 / 16),
+          // Phone Portrait (3:4 stream)
+          (w: 362.0, h: 330.0, ratio: 3 / 4),
+          // Phone Landscape (16:9 stream)
+          (w: 546.0, h: 210.0, ratio: 16 / 9),
+        ];
+
+        for (final c in cases) {
+          final geo = DishCameraViewportGeometry.compute(
+            maxWidth: c.w,
+            maxHeight: c.h,
+            previewAspectRatio: c.ratio,
+          );
+          expect(geo.frameSize.width, lessThanOrEqualTo(c.w + 0.01));
+          expect(geo.frameSize.height, lessThanOrEqualTo(c.h + 0.01));
+          expect(
+            (geo.renderSize.width / geo.renderSize.height - c.ratio).abs(),
+            lessThan(0.001),
+          );
+          expect(
+            geo.renderSize.width / geo.frameSize.width,
+            lessThanOrEqualTo(1.281),
+          );
+          expect(
+            geo.renderSize.height / geo.frameSize.height,
+            lessThanOrEqualTo(1.281),
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'Live CameraPreview keeps 1:1 natural UI proportions across Tablet Landscape & Phone Portrait even with mismatched sensor orientation',
+      (WidgetTester tester) async {
+        // 1. Tablet Landscape (1280x800) with accelerometer still reporting portraitUp
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: const ValueKey('ready-tablet'),
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                const _ReadyCameraDriver(
+                  deviceOrientation: DeviceOrientation.portraitUp,
+                  previewSize: Size(1280, 720),
+                ),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final tabletFrame = tester.getSize(
+          find.byKey(const ValueKey('live-camera-viewport-frame')),
+        );
+        final tabletRender = tester.getSize(
+          find.byKey(const ValueKey('live-camera-render-surface')),
+        );
+        expect(tabletRender.width, greaterThan(tabletRender.height));
+        expect(
+          (tabletRender.width / tabletRender.height - (16 / 9)).abs(),
+          lessThan(0.01),
+        );
+        expect(
+          tabletRender.width / tabletFrame.width,
+          lessThanOrEqualTo(1.281),
+        );
+        expect(tester.takeException(), isNull);
+
+        // 2. Phone Portrait (390x844) with accelerometer reporting landscapeLeft
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: const ValueKey('ready-phone'),
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                const _ReadyCameraDriver(
+                  deviceOrientation: DeviceOrientation.landscapeLeft,
+                  previewSize: Size(1280, 720),
+                ),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.paket,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final phoneFrame = tester.getSize(
+          find.byKey(const ValueKey('live-camera-viewport-frame')),
+        );
+        final phoneRender = tester.getSize(
+          find.byKey(const ValueKey('live-camera-render-surface')),
+        );
+        expect(phoneRender.height, greaterThan(phoneRender.width));
+        expect(
+          (phoneRender.width / phoneRender.height - (9 / 16)).abs(),
+          lessThan(0.01),
+        );
+        expect(
+          phoneRender.height / phoneFrame.height,
+          lessThanOrEqualTo(1.281),
+        );
+        expect(tester.takeException(), isNull);
+
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
       },

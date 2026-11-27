@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -345,14 +347,14 @@ class _DishRecognitionScanScreenState
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Expanded(
-                          flex: 52,
+                          flex: screenSize.height >= 720 ? 56 : 52,
                           child: _buildCameraStage(
                             isMobile: isMobile,
                             isShort: isShort,
                           ),
                         ),
                         Expanded(
-                          flex: 48,
+                          flex: screenSize.height >= 720 ? 44 : 48,
                           child: _buildDetailPanel(
                             isSideBySide: false,
                             isShort: isShort,
@@ -504,38 +506,22 @@ class _DishRecognitionScanScreenState
     required bool isMobile,
     required bool isShort,
   }) {
+    final showViewfinder = !_isUnrecognizedVisible &&
+        _cameraState.status != DishCameraStatus.permissionDenied &&
+        _cameraState.status != DishCameraStatus.error &&
+        _cameraState.status != DishCameraStatus.initializing;
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Background Live Camera Preview atau Fallback Aman
+        // Live Camera Preview dalam frame proporsional UI atau Fallback Aman
         Positioned.fill(
-          child: _buildCameraFeedSurface(isShort: isShort),
-        ),
-
-        // Panduan Area Bingkai Kamera Tipis agar kasir mudah membidik makanan
-        if (!_isUnrecognizedVisible &&
-            _cameraState.status != DishCameraStatus.permissionDenied &&
-            _cameraState.status != DishCameraStatus.error)
-          IgnorePointer(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                isShort ? 28 : 42,
-                isShort ? 44 : 56,
-                isShort ? 28 : 42,
-                isShort ? 56 : 72,
-              ),
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: 4 / 3,
-                  child: CustomPaint(
-                    painter: _ViewfinderCornerPainter(
-                      color: Colors.white.withValues(alpha: 0.72),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          child: _buildCameraFeedSurface(
+            isMobile: isMobile,
+            isShort: isShort,
+            showViewfinder: showViewfinder,
           ),
+        ),
 
         // Tombol "Ambil Gambar" di Bawah Tengah Area Kamera
         if (!_isUnrecognizedVisible &&
@@ -543,7 +529,7 @@ class _DishRecognitionScanScreenState
           Positioned(
             left: 16,
             right: 16,
-            bottom: isShort ? 12 : 20,
+            bottom: isShort ? 10 : 14,
             child: Center(
               child: _buildCaptureButton(
                 isShort: isShort,
@@ -555,32 +541,133 @@ class _DishRecognitionScanScreenState
     );
   }
 
-  Widget _buildCameraFeedSurface({required bool isShort}) {
+  double _resolveCameraPreviewAspectRatio(
+    BuildContext context,
+    CameraValue value,
+  ) {
+    final raw = value.aspectRatio;
+    final landscapeRatio = raw > 0.1
+        ? (raw >= 1.0 ? raw : (1.0 / raw))
+        : (4 / 3);
+
+    // Pada Android (CameraX SurfaceTextureRotatedPreview), buffer preview selalu
+    // diputar mengikuti orientasi layar UI (display rotation), sementara sensor
+    // deviceOrientation (akselerometer) bisa berubah saat perangkat menunduk ke piring.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final isUiLandscape =
+          MediaQuery.orientationOf(context) == Orientation.landscape;
+      return isUiLandscape ? landscapeRatio : (1.0 / landscapeRatio);
+    }
+
+    // Pada iOS/macOS, orientasi buffer mengikuti lockedCaptureOrientation/deviceOrientation.
+    final applicable = value.previewPauseOrientation ??
+        value.lockedCaptureOrientation ??
+        value.deviceOrientation;
+    final isCameraLandscape =
+        applicable == DeviceOrientation.landscapeLeft ||
+        applicable == DeviceOrientation.landscapeRight;
+    return isCameraLandscape ? landscapeRatio : (1.0 / landscapeRatio);
+  }
+
+  Widget _buildCameraFeedSurface({
+    required bool isMobile,
+    required bool isShort,
+    required bool showViewfinder,
+  }) {
     final status = _cameraState.status;
     final controller = _cameraState.controller;
 
     if (status == DishCameraStatus.ready &&
         controller != null &&
         controller.value.isInitialized) {
-      final orientation = controller.value.deviceOrientation;
-      final isLandscape = orientation == DeviceOrientation.landscapeLeft ||
-          orientation == DeviceOrientation.landscapeRight;
-      final aspect = controller.value.aspectRatio;
-      final effectiveRatio = isLandscape
-          ? aspect
-          : (aspect > 0 ? 1.0 / aspect : 0.75);
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final horizontalMargin = isShort ? 14.0 : (isMobile ? 14.0 : 26.0);
+          final topClearance = isShort ? 42.0 : 54.0;
+          final bottomClearance = isShort ? 50.0 : 62.0;
+          final maxW = (constraints.maxWidth - horizontalMargin * 2)
+              .clamp(120.0, constraints.maxWidth);
+          final maxH = (constraints.maxHeight - topClearance - bottomClearance)
+              .clamp(90.0, constraints.maxHeight);
 
-      return ClipRect(
-        child: SizedBox.expand(
-          child: FittedBox(
-            fit: BoxFit.cover,
-            child: SizedBox(
-              width: 100.0 * effectiveRatio,
-              height: 100.0,
-              child: CameraPreview(controller),
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              horizontalMargin,
+              topClearance,
+              horizontalMargin,
+              bottomClearance,
             ),
-          ),
-        ),
+            child: Center(
+              child: ValueListenableBuilder<CameraValue>(
+                valueListenable: controller,
+                builder: (context, value, _) {
+                  final previewAspect = _resolveCameraPreviewAspectRatio(
+                    context,
+                    value,
+                  );
+                  final geometry = DishCameraViewportGeometry.compute(
+                    maxWidth: maxW,
+                    maxHeight: maxH,
+                    previewAspectRatio: previewAspect,
+                  );
+
+                  return Container(
+                    key: const ValueKey('live-camera-viewport-frame'),
+                    width: geometry.frameSize.width,
+                    height: geometry.frameSize.height,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2B2D30),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.45),
+                        width: 1.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.25),
+                          blurRadius: 14,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ClipRect(
+                          child: OverflowBox(
+                            alignment: Alignment.center,
+                            minWidth: geometry.renderSize.width,
+                            maxWidth: geometry.renderSize.width,
+                            minHeight: geometry.renderSize.height,
+                            maxHeight: geometry.renderSize.height,
+                            child: SizedBox(
+                              key: const ValueKey('live-camera-render-surface'),
+                              width: geometry.renderSize.width,
+                              height: geometry.renderSize.height,
+                              child: CameraPreview(controller),
+                            ),
+                          ),
+                        ),
+                        if (showViewfinder)
+                          IgnorePointer(
+                            child: Padding(
+                              padding: EdgeInsets.all(isShort ? 12 : 18),
+                              child: CustomPaint(
+                                painter: _ViewfinderCornerPainter(
+                                  color: Colors.white.withValues(alpha: 0.72),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+        },
       );
     }
 
@@ -596,7 +683,7 @@ class _DishRecognitionScanScreenState
     if (status == DishCameraStatus.permissionDenied ||
         status == DishCameraStatus.error) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 340),
@@ -679,37 +766,69 @@ class _DishRecognitionScanScreenState
     return LayoutBuilder(
       builder: (context, constraints) {
         final topPad = isShort ? 42.0 : 54.0;
-        final bottomPad = isShort ? 56.0 : 72.0;
+        final bottomPad = isShort ? 50.0 : 64.0;
         final maxH = (constraints.maxHeight - topPad - bottomPad)
-            .clamp(90.0, 340.0);
-        final maxW = (constraints.maxWidth - 48.0).clamp(160.0, 500.0);
+            .clamp(90.0, 380.0);
+        final maxW = (constraints.maxWidth - (isMobile ? 28.0 : 48.0))
+            .clamp(160.0, 540.0);
+        final fallbackGeometry = DishCameraViewportGeometry.compute(
+          maxWidth: maxW,
+          maxHeight: maxH,
+          previewAspectRatio: 4 / 3,
+        );
 
         return Padding(
           padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
           child: Center(
-            child: Container(
-              width: maxW,
-              height: maxH,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF3F4F6),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.7),
-                  width: 1.5,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Container(
+                  width: fallbackGeometry.frameSize.width,
+                  height: fallbackGeometry.frameSize.height,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.7),
+                      width: 1.5,
+                    ),
+                  ),
+                  padding: EdgeInsets.all(
+                    fallbackGeometry.frameSize.height * 0.08,
+                  ),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFAFAFA),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFD1D5DB)),
+                    ),
+                    padding: EdgeInsets.all(
+                      fallbackGeometry.frameSize.height * 0.08,
+                    ),
+                    child: Center(
+                      child: _buildFallbackDishArtwork(
+                        maxSize: fallbackGeometry.frameSize.height * 0.64,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              padding: EdgeInsets.all(maxH * 0.08),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFAFAFA),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFD1D5DB)),
-                ),
-                padding: EdgeInsets.all(maxH * 0.08),
-                child: Center(
-                  child: _buildFallbackDishArtwork(maxSize: maxH * 0.64),
-                ),
-              ),
+                if (showViewfinder)
+                  IgnorePointer(
+                    child: SizedBox(
+                      width: fallbackGeometry.frameSize.width,
+                      height: fallbackGeometry.frameSize.height,
+                      child: Padding(
+                        padding: EdgeInsets.all(isShort ? 12 : 18),
+                        child: CustomPaint(
+                          painter: _ViewfinderCornerPainter(
+                            color: Colors.black.withValues(alpha: 0.25),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         );
@@ -1500,6 +1619,64 @@ class _DishRecognitionScanScreenState
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Menghitung dimensi bingkai UI [frameSize] dan ukuran render kamera asli
+/// [renderSize] agar pratinjau kamera selalu proporsional 1:1 (tanpa melar/
+/// menyempit ekstrem), menyatu rapi dengan frame UI, dan membatasi pemotongan
+/// tepi maksimal `maxCropFactor` pada layar dengan rasio berbeda.
+class DishCameraViewportGeometry {
+  final Size frameSize;
+  final Size renderSize;
+
+  const DishCameraViewportGeometry({
+    required this.frameSize,
+    required this.renderSize,
+  });
+
+  static DishCameraViewportGeometry compute({
+    required double maxWidth,
+    required double maxHeight,
+    required double previewAspectRatio,
+    double maxCropFactor = 1.28,
+  }) {
+    final safeMaxW = maxWidth.clamp(120.0, 4000.0);
+    final safeMaxH = maxHeight.clamp(90.0, 4000.0);
+    final aspect = previewAspectRatio > 0.1 ? previewAspectRatio : (4 / 3);
+
+    late final double containW;
+    late final double containH;
+    if (safeMaxW / safeMaxH > aspect) {
+      containH = safeMaxH;
+      containW = containH * aspect;
+    } else {
+      containW = safeMaxW;
+      containH = containW / aspect;
+    }
+
+    var frameW = containW;
+    var frameH = containH;
+    if (containW < safeMaxW) {
+      frameW = math.min(safeMaxW, containW * maxCropFactor);
+    } else if (containH < safeMaxH * 0.85 && containH < containW * 1.15) {
+      frameH = math.min(safeMaxH, containH * maxCropFactor);
+    }
+
+    final double renderW;
+    final double renderH;
+    if (frameW / aspect >= frameH) {
+      renderW = frameW;
+      renderH = frameW / aspect;
+    } else {
+      renderH = frameH;
+      renderW = frameH * aspect;
+    }
+
+    return DishCameraViewportGeometry(
+      frameSize: Size(frameW, frameH),
+      renderSize: Size(renderW, renderH),
     );
   }
 }
