@@ -1,17 +1,44 @@
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:pos_apps_umkm/core/errors/app_failure.dart';
+import 'package:pos_apps_umkm/core/services/dish_camera_service.dart';
 import 'package:pos_apps_umkm/data/repositories/auth_repository_impl.dart';
 import 'package:pos_apps_umkm/data/repositories/pos_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/auth_entity.dart';
+import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/domain/repositories/auth_repository.dart';
 import 'package:pos_apps_umkm/domain/repositories/pos_repository.dart';
 import 'package:pos_apps_umkm/main.dart';
+import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/payment_screen.dart';
+
+class _UnavailableCameraDriver implements DishCameraDriver {
+  @override
+  Future<List<CameraDescription>> listCameras() async => const [];
+
+  @override
+  CameraController createController(CameraDescription description) {
+    throw UnimplementedError();
+  }
+}
+
+class _DeniedCameraDriver implements DishCameraDriver {
+  @override
+  Future<List<CameraDescription>> listCameras() async {
+    throw CameraException('CameraAccessDenied', 'Permission denied');
+  }
+
+  @override
+  CameraController createController(CameraDescription description) {
+    throw UnimplementedError();
+  }
+}
 
 class _StubAuthRepository implements AuthRepository {
   @override
@@ -311,6 +338,9 @@ void main() {
           ProviderScope(
             overrides: [
               posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                _UnavailableCameraDriver(),
+              ),
             ],
             child: const MaterialApp(home: DishRecognitionScreen()),
           ),
@@ -323,15 +353,24 @@ void main() {
         expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
         expect(find.text('Menu Paket'), findsOneWidget);
         expect(find.text('Detail Pesanan'), findsOneWidget);
-        expect(find.text('Belum ada makanan terdeteksi.'), findsOneWidget);
+        expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
         expect(
           find.text(
-            'Posisikan makanan di dalam area kamera. Sistem akan mendeteksi hidangan secara otomatis.',
+            'Posisikan makanan Anda tepat dibawah kamera, sistem akan mendeteksi menu yang diambil.',
           ),
           findsOneWidget,
         );
         expect(find.text('Ambil Gambar'), findsOneWidget);
         expect(find.text('Online'), findsOneWidget);
+
+        // Capture in Menu Paket -> 1 unified package bounding box + 1 item in Detail Pesanan
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nasi Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Rp 48.000'), findsNWidgets(3));
+        expect(find.text('Gambar Berikutnya'), findsOneWidget);
+        expect(find.text('Pilih ulang kategori'), findsOneWidget);
+        expect(find.text('Proses Pembayaran'), findsOneWidget);
 
         // Return to category selection
         await tester.tap(find.byTooltip('Kembali'));
@@ -345,11 +384,155 @@ void main() {
         expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
         expect(find.text('Menu Satuan'), findsOneWidget);
         expect(find.text('Ambil Gambar'), findsOneWidget);
+
+        // Capture in Menu Satuan -> 2 separate component bounding boxes + 2 items in Detail Pesanan
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nasi Putih'), findsNWidgets(2));
+        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Rp 10.000'), findsNWidgets(2));
+        expect(find.text('Rp 58.000'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'DishRecognitionScanScreen Responsive Tests: Tablet Landscape/Portrait, Phone Portrait, Narrow Phone, Phone Landscape',
+      'Menu Satuan multi-capture accumulates items via Gambar Berikutnya and proceeds to PaymentScreen',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final container = ProviderContainer(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishCameraDriverProvider.overrideWithValue(
+              _UnavailableCameraDriver(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Capture 1: Nasi Putih (10k) + Semur Daging Sapi (48k) -> 58k
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Next shot
+        await tester.tap(find.text('Gambar Berikutnya'));
+        await tester.pumpAndSettle();
+        expect(find.text('Gambar Berikutnya'), findsNothing);
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Capture 2: Nasi Pilau (13k) + Kari Ayam Manis (38k) -> total 109k
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nasi Pilau'), findsNWidgets(2));
+        expect(find.text('Kari Ayam Manis'), findsNWidgets(2));
+        expect(find.text('Rp 109.000'), findsOneWidget);
+
+        // Proses Pembayaran transfers items into cartProvider and opens PaymentScreen
+        await tester.tap(find.text('Proses Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PaymentScreen), findsOneWidget);
+        expect(container.read(cartProvider).length, 4);
+        expect(container.read(cartTotalAmountProvider), 109000);
+      },
+    );
+
+    testWidgets(
+      'Unrecognized menu capture displays Menu tidak terdeteksi modal without errors',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                _UnavailableCameraDriver(),
+              ),
+              dishRecognizerProvider.overrideWithValue(
+                ({
+                  required category,
+                  required catalogProducts,
+                  required captureSequence,
+                  imagePath,
+                }) async =>
+                    const DishRecognitionResult.unrecognized(),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.paket,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Menu tidak terdeteksi'), findsOneWidget);
+        expect(
+          find.text(
+            'Makanan berhasil terdeteksi, namun tidak sesuai dengan menu yang tersedia. Silakan periksa kembali.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Pilih ulang kategori'), findsOneWidget);
+        expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Camera permission denied shows safe recovery UI with zero crashes',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(_DeniedCameraDriver()),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Izin Kamera Diperlukan'), findsOneWidget);
+        expect(find.text('Coba Aktifkan Kamera'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'DishRecognitionScanScreen Responsive Tests (Live & Captured): Tablet Landscape/Portrait, Phone Portrait, Narrow Phone, Phone Landscape',
       (WidgetTester tester) async {
         final cases = [
           (size: const Size(1280, 800), sideBySide: true),
@@ -365,8 +548,12 @@ void main() {
 
           await tester.pumpWidget(
             ProviderScope(
+              key: ValueKey(c.size),
               overrides: [
                 posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+                dishCameraDriverProvider.overrideWithValue(
+                  _UnavailableCameraDriver(),
+                ),
               ],
               child: const MaterialApp(
                 home: DishRecognitionScanScreen(
@@ -380,7 +567,7 @@ void main() {
           expect(find.text('Menu Satuan'), findsOneWidget);
           expect(find.text('Ambil Gambar'), findsOneWidget);
           expect(find.text('Detail Pesanan'), findsOneWidget);
-          expect(find.text('Belum ada makanan terdeteksi.'), findsOneWidget);
+          expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
 
           final capturePos = tester.getTopLeft(find.text('Ambil Gambar'));
           final detailPos = tester.getTopLeft(find.text('Detail Pesanan'));
@@ -389,16 +576,14 @@ void main() {
           } else {
             expect(capturePos.dy, lessThan(detailPos.dy));
           }
+
+          // Capture to verify post-detection layout across all viewports without overflow
+          await tester.tap(find.text('Ambil Gambar'));
+          await tester.pumpAndSettle();
+          expect(find.text('Gambar Berikutnya'), findsOneWidget);
+          expect(find.text('Proses Pembayaran'), findsOneWidget);
           expect(tester.takeException(), isNull);
         }
-
-        // Verify capture button interaction
-        await tester.tap(find.text('Ambil Gambar'));
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Memindai Menu Satuan — memproses gambar hidangan...'),
-          findsOneWidget,
-        );
 
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
@@ -416,6 +601,9 @@ void main() {
             overrides: [
               authRepositoryProvider.overrideWithValue(_StubAuthRepository()),
               posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                _UnavailableCameraDriver(),
+              ),
             ],
           );
 

@@ -75,6 +75,8 @@
 	<string>Kato POS membutuhkan akses Bluetooth untuk menghubungkan dan mencetak struk transaksi ke printer thermal.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Kato POS membutuhkan akses Bluetooth untuk menghubungkan printer thermal kasir.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Kato POS membutuhkan akses kamera untuk memindai dan mengenali hidangan pada fitur AI Dish Recognition.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Kato POS membutuhkan akses jaringan untuk terhubung ke server kasir POS.</string>
 </dict>
