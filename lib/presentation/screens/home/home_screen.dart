@@ -11,6 +11,7 @@ import 'package:pos_apps_umkm/presentation/screens/home/widgets/kato_sidebar.dar
 import 'package:pos_apps_umkm/presentation/screens/home/widgets/kato_topbar.dart';
 import 'package:pos_apps_umkm/presentation/screens/home/widgets/kato_settings_view.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/catalog_view.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/transactions_view.dart';
 
 /// Halaman Home / Kasir Kato POS sesuai referensi desain Figma.
@@ -44,6 +45,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     ref.read(loginProvider.notifier).logout();
     if (mounted) {
       context.go(AppRoutes.login);
+    }
+  }
+
+  void _handleNavIndexChanged(int idx) {
+    if (idx == 4) {
+      final router = GoRouter.maybeOf(context);
+      if (router != null) {
+        router.push(AppRoutes.dishRecognition);
+      } else {
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const DishRecognitionScreen()),
+        );
+      }
+      return;
+    }
+
+    setState(() => _activeNavIndex = idx);
+    if (idx == 0) {
+      ref.read(notificationsProvider.notifier).fetchNotifications();
     }
   }
 
@@ -109,12 +129,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           child: KatoSidebar(
             isDrawer: true,
             activeIndex: _activeNavIndex,
-            onIndexChanged: (idx) {
-              setState(() => _activeNavIndex = idx);
-              if (idx == 0) {
-                ref.read(notificationsProvider.notifier).fetchNotifications();
-              }
-            },
+            onIndexChanged: _handleNavIndexChanged,
             onLogout: _handleLogout,
           ),
         ),
@@ -178,12 +193,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         child: KatoSidebar(
           isDrawer: true,
           activeIndex: _activeNavIndex,
-          onIndexChanged: (idx) {
-            setState(() => _activeNavIndex = idx);
-            if (idx == 0) {
-              ref.read(notificationsProvider.notifier).fetchNotifications();
-            }
-          },
+          onIndexChanged: _handleNavIndexChanged,
           onLogout: _handleLogout,
         ),
       ),

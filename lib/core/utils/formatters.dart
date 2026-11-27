@@ -76,7 +76,6 @@ class AppFormatters {
     final today = DateTime(now.year, now.month, now.day);
     final itemDate = DateTime(local.year, local.month, local.day);
     final differenceDays = today.difference(itemDate).inDays;
-
     final hour = local.hour.toString().padLeft(2, '0');
     final minute = local.minute.toString().padLeft(2, '0');
     final timeStr = '$hour:$minute WIB';

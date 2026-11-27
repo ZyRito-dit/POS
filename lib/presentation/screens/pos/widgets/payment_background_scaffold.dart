@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 /// persis dengan halaman Login dan Lupa Kata Sandi Kato POS.
 class PaymentBackgroundScaffold extends StatelessWidget {
   final Widget child;
+  final bool fillViewport;
 
   const PaymentBackgroundScaffold({
     super.key,
     required this.child,
+    this.fillViewport = false,
   });
 
   @override
@@ -114,28 +116,42 @@ class PaymentBackgroundScaffold extends StatelessWidget {
           ),
 
           // -------------------------------------------------------------------
-          // Foreground Content (Tengah Layar dengan Anti-Overflow Scroll)
+          // Foreground Content (Tengah Layar atau Full-Height Viewport Anti-Overflow)
           // -------------------------------------------------------------------
           SafeArea(
             child: LayoutBuilder(
               builder: (context, constraints) {
+                final horizontalPad = isMobile ? 16.0 : 24.0;
+                final verticalPad = screenHeight < 520
+                    ? 12.0
+                    : (isMobile ? (fillViewport ? 16.0 : 24.0) : (fillViewport ? 24.0 : 36.0));
+
                 return SingleChildScrollView(
                   physics: const ClampingScrollPhysics(),
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                       minHeight: constraints.maxHeight,
+                      minWidth: constraints.maxWidth,
                     ),
-                    child: Center(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isMobile ? 16 : 24,
-                          vertical: screenHeight < 520
-                              ? 12
-                              : (isMobile ? 24 : 36),
-                        ),
-                        child: child,
-                      ),
-                    ),
+                    child: fillViewport
+                        ? IntrinsicHeight(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: horizontalPad,
+                                vertical: verticalPad,
+                              ),
+                              child: child,
+                            ),
+                          )
+                        : Center(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: horizontalPad,
+                                vertical: verticalPad,
+                              ),
+                              child: child,
+                            ),
+                          ),
                   ),
                 );
               },

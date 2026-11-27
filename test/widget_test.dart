@@ -363,10 +363,11 @@ void main() {
     await tester.tap(find.byTooltip('Menu Utama'));
     await tester.pumpAndSettle();
 
-    // Verify Drawer is open with KatoSidebar and header/body components (Katalog & Transaksi only)
+    // Verify Drawer is open with KatoSidebar and header/body components
     expect(find.byType(KatoSidebar), findsOneWidget);
     expect(find.text('Katalog'), findsWidgets);
     expect(find.text('Transaksi'), findsWidgets);
+    expect(find.text('AI Dish Recognition'), findsOneWidget);
     expect(find.text('Sinkronisasi'), findsOneWidget);
     expect(find.text('Keluar'), findsOneWidget);
     expect(find.byTooltip('Tutup Menu'), findsOneWidget);

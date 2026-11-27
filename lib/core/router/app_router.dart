@@ -6,6 +6,7 @@ import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/auth/forgot_password_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/auth/login_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/home/home_screen.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_success_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/product_detail_screen.dart';
@@ -21,6 +22,7 @@ abstract class AppRoutes {
   static const String paymentQris = '/payment/qris';
   static const String paymentSuccess = '/payment/success';
   static const String transactions = '/transactions';
+  static const String dishRecognition = '/dish-recognition';
   static String productDetail(int id) => '/product/$id';
 }
 
@@ -118,6 +120,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.transactions,
         name: 'transactions',
         builder: (context, state) => const TransactionsView(),
+      ),
+      GoRoute(
+        path: AppRoutes.dishRecognition,
+        name: 'dishRecognition',
+        builder: (context, state) => const DishRecognitionScreen(),
       ),
     ],
     errorBuilder: (context, state) => Scaffold(

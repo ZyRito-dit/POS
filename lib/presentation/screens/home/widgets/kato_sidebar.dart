@@ -19,9 +19,10 @@ class SidebarMenuItem {
   });
 }
 
-/// Daftar 2 menu utama navigasi Kato POS di Drawer (hanya Katalog & Transaksi):
+/// Daftar menu utama navigasi Kato POS di Drawer:
 /// 1. Katalog (icons_katalog.svg)
 /// 2. Transaksi (icons_transaksi.svg)
+/// 3. AI Dish Recognition (icons_dish_recognition.svg)
 const katoDrawerMenuItems = [
   SidebarMenuItem(
     index: 0,
@@ -35,9 +36,15 @@ const katoDrawerMenuItems = [
     svgPath: 'assets/Icons_SVG/icons_transaksi.svg',
     fallbackIcon: Icons.receipt_long_rounded,
   ),
+  SidebarMenuItem(
+    index: 4,
+    label: 'AI Dish Recognition',
+    svgPath: 'assets/Icons_SVG/icons_dish_recognition.svg',
+    fallbackIcon: Icons.center_focus_weak_rounded,
+  ),
 ];
 
-/// Daftar menu rail/desktop (Katalog & Transaksi saja sesuai arahan desain)
+/// Daftar menu rail/desktop
 const katoMenuItems = [
   SidebarMenuItem(
     index: 0,
@@ -50,6 +57,12 @@ const katoMenuItems = [
     label: 'Transaksi',
     svgPath: 'assets/Icons_SVG/icons_transaksi.svg',
     fallbackIcon: Icons.receipt_long_rounded,
+  ),
+  SidebarMenuItem(
+    index: 4,
+    label: 'AI Dish Recognition',
+    svgPath: 'assets/Icons_SVG/icons_dish_recognition.svg',
+    fallbackIcon: Icons.center_focus_weak_rounded,
   ),
 ];
 
@@ -603,10 +616,10 @@ class KatoSidebar extends ConsumerWidget {
 
           SizedBox(height: isShort ? 12 : 20),
 
-          // 2. Daftar Menu Navigasi: Hanya Katalog & Transaksi (gap: 20px)
+          // 2. Daftar Menu Navigasi (Katalog, Transaksi, AI Dish Recognition)
           // Slot ikon selebar 40px + jarak 12px mensejajarkan teks menu tepat dengan teks profil
           for (int i = 0; i < katoDrawerMenuItems.length; i++) ...[
-            if (i > 0) SizedBox(height: isShort ? 10 : 20),
+            if (i > 0) SizedBox(height: isShort ? 10 : 16),
             _buildDrawerMenuItem(
               item: katoDrawerMenuItems[i],
               isSelected: activeIndex == katoDrawerMenuItems[i].index,
@@ -708,15 +721,19 @@ class KatoSidebar extends ConsumerWidget {
             ),
             const SizedBox(width: 12),
             // Teks label menu sejajar vertikal dengan nama profil di header
-            Text(
-              item.label,
-              style: TextStyle(
-                fontFamily: 'Open Sans',
-                fontSize: 14,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                color: isSelected
-                    ? const Color(0xFF5247A1)
-                    : const Color(0xFF1E1E1E),
+            Expanded(
+              child: Text(
+                item.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Open Sans',
+                  fontSize: 14,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                  color: isSelected
+                      ? const Color(0xFF5247A1)
+                      : const Color(0xFF1E1E1E),
+                ),
               ),
             ),
           ],
