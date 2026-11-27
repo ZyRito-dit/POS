@@ -6,6 +6,7 @@ import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/auth/forgot_password_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/auth/login_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/home/home_screen.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_success_screen.dart';
@@ -23,6 +24,7 @@ abstract class AppRoutes {
   static const String paymentSuccess = '/payment/success';
   static const String transactions = '/transactions';
   static const String dishRecognition = '/dish-recognition';
+  static const String dishRecognitionScan = '/dish-recognition/scan';
   static String productDetail(int id) => '/product/$id';
 }
 
@@ -125,6 +127,18 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.dishRecognition,
         name: 'dishRecognition',
         builder: (context, state) => const DishRecognitionScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.dishRecognitionScan,
+        name: 'dishRecognitionScan',
+        builder: (context, state) {
+          final mode = state.extra is DishRecognitionCategory
+              ? state.extra as DishRecognitionCategory
+              : (state.uri.queryParameters['mode'] == 'paket'
+                  ? DishRecognitionCategory.paket
+                  : DishRecognitionCategory.satuan);
+          return DishRecognitionScanScreen(initialCategory: mode);
+        },
       ),
     ],
     errorBuilder: (context, state) => Scaffold(

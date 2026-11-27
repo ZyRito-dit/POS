@@ -10,6 +10,7 @@ import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/domain/repositories/auth_repository.dart';
 import 'package:pos_apps_umkm/domain/repositories/pos_repository.dart';
 import 'package:pos_apps_umkm/main.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 
 class _StubAuthRepository implements AuthRepository {
@@ -299,7 +300,7 @@ void main() {
     );
 
     testWidgets(
-      'Card taps select category and display feedback banner',
+      'Both Menu Paket and Menu Satuan navigate to DishRecognitionScanScreen with active mode badge',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -307,22 +308,105 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
 
         await tester.pumpWidget(
-          const MaterialApp(home: DishRecognitionScreen()),
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            ],
+            child: const MaterialApp(home: DishRecognitionScreen()),
+          ),
         );
         await tester.pumpAndSettle();
 
+        // Tap Menu Paket -> navigates to DishRecognitionScanScreen with Menu Paket badge
         await tester.tap(find.text('Menu Paket'));
         await tester.pumpAndSettle();
-        expect(find.text('Kategori Menu Paket dipilih'), findsOneWidget);
+        expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
+        expect(find.text('Menu Paket'), findsOneWidget);
+        expect(find.text('Detail Pesanan'), findsOneWidget);
+        expect(find.text('Belum ada makanan terdeteksi.'), findsOneWidget);
+        expect(
+          find.text(
+            'Posisikan makanan di dalam area kamera. Sistem akan mendeteksi hidangan secara otomatis.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Ambil Gambar'), findsOneWidget);
+        expect(find.text('Online'), findsOneWidget);
 
+        // Return to category selection
+        await tester.tap(find.byTooltip('Kembali'));
+        await tester.pumpAndSettle();
+        expect(find.byType(DishRecognitionScanScreen), findsNothing);
+        expect(find.byType(DishRecognitionScreen), findsOneWidget);
+
+        // Tap Menu Satuan -> navigates to the SAME DishRecognitionScanScreen with Menu Satuan badge
         await tester.tap(find.text('Menu Satuan'));
         await tester.pumpAndSettle();
-        expect(find.text('Kategori Menu Satuan dipilih'), findsOneWidget);
+        expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
+        expect(find.text('Menu Satuan'), findsOneWidget);
+        expect(find.text('Ambil Gambar'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'Drawer AI Dish Recognition menu navigates to DishRecognitionScreen and back safely (Tablet & Phone)',
+      'DishRecognitionScanScreen Responsive Tests: Tablet Landscape/Portrait, Phone Portrait, Narrow Phone, Phone Landscape',
+      (WidgetTester tester) async {
+        final cases = [
+          (size: const Size(1280, 800), sideBySide: true),
+          (size: const Size(800, 1280), sideBySide: true),
+          (size: const Size(844, 360), sideBySide: true),
+          (size: const Size(390, 844), sideBySide: false),
+          (size: const Size(320, 640), sideBySide: false),
+        ];
+
+        for (final c in cases) {
+          tester.view.physicalSize = c.size;
+          tester.view.devicePixelRatio = 1.0;
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              ],
+              child: const MaterialApp(
+                home: DishRecognitionScanScreen(
+                  initialCategory: DishRecognitionCategory.satuan,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Menu Satuan'), findsOneWidget);
+          expect(find.text('Ambil Gambar'), findsOneWidget);
+          expect(find.text('Detail Pesanan'), findsOneWidget);
+          expect(find.text('Belum ada makanan terdeteksi.'), findsOneWidget);
+
+          final capturePos = tester.getTopLeft(find.text('Ambil Gambar'));
+          final detailPos = tester.getTopLeft(find.text('Detail Pesanan'));
+          if (c.sideBySide) {
+            expect(capturePos.dx, lessThan(detailPos.dx));
+          } else {
+            expect(capturePos.dy, lessThan(detailPos.dy));
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        // Verify capture button interaction
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Memindai Menu Satuan — memproses gambar hidangan...'),
+          findsOneWidget,
+        );
+
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+      },
+    );
+
+    testWidgets(
+      'Drawer AI Dish Recognition -> Category -> Scan screen full flow (Tablet & Phone)',
       (WidgetTester tester) async {
         for (final size in [const Size(1280, 800), const Size(390, 844)]) {
           tester.view.physicalSize = size;
@@ -367,10 +451,21 @@ void main() {
           expect(find.byType(DishRecognitionScreen), findsOneWidget);
           expect(find.text('Dish Recognition'), findsOneWidget);
           expect(find.text('Pilih Kategori Hidangan'), findsOneWidget);
-          expect(find.text('Menu Paket'), findsOneWidget);
-          expect(find.text('Menu Satuan'), findsOneWidget);
 
-          // Navigate back via Kembali button
+          // Tap Menu Satuan to open DishRecognitionScanScreen via GoRouter
+          await tester.tap(find.text('Menu Satuan'));
+          await tester.pumpAndSettle();
+          expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
+          expect(find.text('Detail Pesanan'), findsOneWidget);
+          expect(find.text('Ambil Gambar'), findsOneWidget);
+
+          // Navigate back to DishRecognitionScreen
+          await tester.tap(find.byTooltip('Kembali'));
+          await tester.pumpAndSettle();
+          expect(find.byType(DishRecognitionScanScreen), findsNothing);
+          expect(find.byType(DishRecognitionScreen), findsOneWidget);
+
+          // Navigate back to HomeScreen via Kembali button
           await tester.tap(find.text('Kembali'));
           await tester.pumpAndSettle();
           expect(find.byType(DishRecognitionScreen), findsNothing);

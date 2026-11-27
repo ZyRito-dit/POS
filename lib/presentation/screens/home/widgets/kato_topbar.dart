@@ -159,7 +159,7 @@ class KatoTopbar extends ConsumerWidget implements PreferredSizeWidget {
                 SizedBox(width: isMobile ? 6 : 10),
 
                 // Status Online Pill (Dipindah ke samping kanan nama toko)
-                _buildOnlineStatusPill(context, ref, isMobile),
+                KatoOnlineStatusPill(isMobile: isMobile),
               ],
             ),
           ),
@@ -316,84 +316,6 @@ class KatoTopbar extends ConsumerWidget implements PreferredSizeWidget {
     );
   }
 
-  Widget _buildOnlineStatusPill(
-    BuildContext context,
-    WidgetRef ref,
-    bool isMobile,
-  ) {
-    final connectivity = ref.watch(posConnectivityProvider);
-    final isOnline = connectivity.isOnline;
-    final dotColor = isOnline ? const Color(0xFF28A555) : const Color(0xFFDC2626);
-    final labelText = isOnline ? 'Online' : 'Offline';
-
-    return Tooltip(
-      message: connectivity.friendlyMessage.isNotEmpty
-          ? connectivity.friendlyMessage
-          : (isOnline
-              ? 'Perangkat kasir terhubung secara online'
-              : 'Perangkat kasir offline'),
-      child: InkWell(
-        onTap: () {
-          ref.read(posConnectivityProvider.notifier).checkConnectivity();
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                connectivity.friendlyMessage.isNotEmpty
-                    ? connectivity.friendlyMessage
-                    : (isOnline
-                        ? 'Perangkat kasir terhubung secara online'
-                        : 'Koneksi kasir offline'),
-                style: const TextStyle(fontFamily: 'Open Sans'),
-              ),
-              backgroundColor: dotColor,
-              duration: const Duration(seconds: 3),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        },
-        borderRadius: BorderRadius.circular(100),
-        child: Container(
-          height: 29,
-          padding: EdgeInsets.symmetric(
-            horizontal: isMobile ? 8 : 12,
-            vertical: 5,
-          ),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(100),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  color: dotColor,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                labelText,
-                style: TextStyle(
-                  fontFamily: 'Open Sans',
-                  fontWeight: FontWeight.w700,
-                  fontSize: isMobile ? 11 : 12,
-                  color: dotColor,
-                  letterSpacing: 0,
-                  height: 1.0,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   void _showOutletSelector(BuildContext context, WidgetRef ref) {
     final accessibleOutlets = ref.read(accessibleOutletsProvider);
     final currentSelected = ref.read(selectedOutletProvider);
@@ -531,6 +453,91 @@ class KatoTopbar extends ConsumerWidget implements PreferredSizeWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Reusable pill status konektivitas Online/Offline untuk topbar POS & AI Dish Recognition.
+class KatoOnlineStatusPill extends ConsumerWidget {
+  final bool isMobile;
+
+  const KatoOnlineStatusPill({
+    super.key,
+    this.isMobile = false,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final connectivity = ref.watch(posConnectivityProvider);
+    final isOnline = connectivity.isOnline;
+    final dotColor = isOnline ? const Color(0xFF28A555) : const Color(0xFFDC2626);
+    final labelText = isOnline ? 'Online' : 'Offline';
+
+    return Tooltip(
+      message: connectivity.friendlyMessage.isNotEmpty
+          ? connectivity.friendlyMessage
+          : (isOnline
+              ? 'Perangkat kasir terhubung secara online'
+              : 'Perangkat kasir offline'),
+      child: InkWell(
+        onTap: () {
+          ref.read(posConnectivityProvider.notifier).checkConnectivity();
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                connectivity.friendlyMessage.isNotEmpty
+                    ? connectivity.friendlyMessage
+                    : (isOnline
+                        ? 'Perangkat kasir terhubung secara online'
+                        : 'Koneksi kasir offline'),
+                style: const TextStyle(fontFamily: 'Open Sans'),
+              ),
+              backgroundColor: dotColor,
+              duration: const Duration(seconds: 3),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        },
+        borderRadius: BorderRadius.circular(100),
+        child: Container(
+          height: 29,
+          padding: EdgeInsets.symmetric(
+            horizontal: isMobile ? 8 : 12,
+            vertical: 5,
+          ),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(100),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                labelText,
+                style: TextStyle(
+                  fontFamily: 'Open Sans',
+                  fontWeight: FontWeight.w700,
+                  fontSize: isMobile ? 11 : 12,
+                  color: dotColor,
+                  letterSpacing: 0,
+                  height: 1.0,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

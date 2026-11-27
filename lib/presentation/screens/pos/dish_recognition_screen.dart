@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 
 /// Kategori mode pemindaian AI Dish Recognition.
@@ -38,22 +39,20 @@ class _DishRecognitionScreenState extends State<DishRecognitionScreen> {
 
   void _handleCategoryTap(DishRecognitionCategory category) {
     setState(() => _selectedCategory = category);
-    final label = category == DishRecognitionCategory.paket
-        ? 'Menu Paket'
-        : 'Menu Satuan';
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Kategori $label dipilih',
-          style: const TextStyle(
-            fontFamily: 'Open Sans',
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        backgroundColor: const Color(0xFF3E3580),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      final modeParam =
+          category == DishRecognitionCategory.paket ? 'paket' : 'satuan';
+      router.push(
+        '${AppRoutes.dishRecognitionScan}?mode=$modeParam',
+        extra: category,
+      );
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DishRecognitionScanScreen(initialCategory: category),
       ),
     );
   }
