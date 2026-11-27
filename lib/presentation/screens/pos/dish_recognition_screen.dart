@@ -1,14 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
+import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 
-/// Kategori mode pemindaian AI Dish Recognition.
-enum DishRecognitionCategory {
-  paket,
-  satuan,
-}
+export 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart'
+    show DishRecognitionCategory;
 
 /// Halaman awal AI Dish Recognition Kato POS.
 /// Menampilkan pilihan kategori hidangan (Menu Paket dan Menu Satuan)

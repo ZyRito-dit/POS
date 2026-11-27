@@ -21,6 +21,7 @@ class AppConstants {
   static const String categoriesEndpoint = '/categories';
   static const String productsEndpoint = '/products';
   static const String posCheckoutEndpoint = '/pos/checkout';
+  static const String posRecognizeEndpoint = '/pos/recognize';
   static const String paymentMethodsEndpoint = '/payment-methods';
   static const String salesEndpoint = '/sales';
   static const String posPingEndpoint = '/pos/ping';

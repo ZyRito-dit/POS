@@ -7,11 +7,13 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:pos_apps_umkm/core/errors/app_failure.dart';
 import 'package:pos_apps_umkm/core/services/dish_camera_service.dart';
 import 'package:pos_apps_umkm/data/repositories/auth_repository_impl.dart';
+import 'package:pos_apps_umkm/data/repositories/dish_recognition_repository_impl.dart';
 import 'package:pos_apps_umkm/data/repositories/pos_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/auth_entity.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/domain/repositories/auth_repository.dart';
+import 'package:pos_apps_umkm/domain/repositories/dish_recognition_repository.dart';
 import 'package:pos_apps_umkm/domain/repositories/pos_repository.dart';
 import 'package:pos_apps_umkm/main.dart';
 import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
@@ -91,6 +93,151 @@ class _DeniedCameraDriver implements DishCameraDriver {
   @override
   CameraController createController(CameraDescription description) {
     throw UnimplementedError();
+  }
+}
+
+class _StubDishRecognitionRepository implements DishRecognitionRepository {
+  int _satuanSeq = 0;
+
+  @override
+  Future<(DishRecognitionResult?, AppFailure?)> recognize({
+    String? imagePath,
+    Uint8List? imageBytes,
+    String fileName = 'dish_capture.jpg',
+    required DishRecognitionCategory category,
+    double? threshold,
+    List<PosProduct> catalogProducts = const [],
+  }) async {
+    final result = _buildStubRecognitionResult(
+      category: category,
+      captureSequence: _satuanSeq,
+    );
+    if (category == DishRecognitionCategory.satuan) {
+      _satuanSeq += 1;
+    }
+    return (result, null);
+  }
+
+  DishRecognitionResult _buildStubRecognitionResult({
+    required DishRecognitionCategory category,
+    required int captureSequence,
+  }) {
+    if (category == DishRecognitionCategory.paket) {
+      const matched = PosProduct(
+        id: 9101,
+        sku: 'DR-PKT-001',
+        name: 'Nasi Semur Daging Sapi',
+        basePrice: 48000,
+        categoryId: 0,
+        categoryName: 'Menu Paket',
+        stock: 99,
+        description: 'Stub paket uji widget',
+        packagingInfo: 'Menu Paket',
+        imageUrl: '',
+      );
+      return const DishRecognitionResult(
+        isRecognized: true,
+        boxes: [
+          DishDetectedBox(
+            label: 'Nasi Semur Daging Sapi',
+            price: 48000,
+            normalizedRect: Rect.fromLTRB(0.14, 0.12, 0.86, 0.88),
+            product: matched,
+            fallbackAsset: 'assets/images/dish_menu_paket.png',
+          ),
+        ],
+      );
+    }
+
+    if (captureSequence % 2 == 1) {
+      const riceAlt = PosProduct(
+        id: 9203,
+        sku: 'DR-STN-003',
+        name: 'Nasi Pilau',
+        basePrice: 13000,
+        categoryId: 0,
+        categoryName: 'Makanan',
+        stock: 99,
+        description: 'Stub satuan uji widget',
+        packagingInfo: 'Menu Satuan',
+        imageUrl: '',
+      );
+      const sideAlt = PosProduct(
+        id: 9204,
+        sku: 'DR-STN-004',
+        name: 'Kari Ayam Manis',
+        basePrice: 38000,
+        categoryId: 0,
+        categoryName: 'Makanan',
+        stock: 99,
+        description: 'Stub satuan uji widget',
+        packagingInfo: 'Menu Satuan',
+        imageUrl: '',
+      );
+      return const DishRecognitionResult(
+        isRecognized: true,
+        boxes: [
+          DishDetectedBox(
+            label: 'Nasi Pilau',
+            price: 13000,
+            normalizedRect: Rect.fromLTRB(0.10, 0.16, 0.56, 0.62),
+            product: riceAlt,
+            fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+          ),
+          DishDetectedBox(
+            label: 'Kari Ayam Manis',
+            price: 38000,
+            normalizedRect: Rect.fromLTRB(0.46, 0.38, 0.90, 0.88),
+            product: sideAlt,
+            fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+          ),
+        ],
+      );
+    }
+
+    const rice = PosProduct(
+      id: 9201,
+      sku: 'DR-STN-001',
+      name: 'Nasi Putih',
+      basePrice: 10000,
+      categoryId: 0,
+      categoryName: 'Makanan',
+      stock: 99,
+      description: 'Stub satuan uji widget',
+      packagingInfo: 'Menu Satuan',
+      imageUrl: '',
+    );
+    const sideDish = PosProduct(
+      id: 9202,
+      sku: 'DR-STN-002',
+      name: 'Semur Daging Sapi',
+      basePrice: 48000,
+      categoryId: 0,
+      categoryName: 'Makanan',
+      stock: 99,
+      description: 'Stub satuan uji widget',
+      packagingInfo: 'Menu Satuan',
+      imageUrl: '',
+    );
+    return const DishRecognitionResult(
+      isRecognized: true,
+      boxes: [
+        DishDetectedBox(
+          label: 'Nasi Putih',
+          price: 10000,
+          normalizedRect: Rect.fromLTRB(0.16, 0.16, 0.56, 0.58),
+          product: rice,
+          fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+        ),
+        DishDetectedBox(
+          label: 'Semur Daging Sapi',
+          price: 48000,
+          normalizedRect: Rect.fromLTRB(0.28, 0.38, 0.86, 0.86),
+          product: sideDish,
+          fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+        ),
+      ],
+    );
   }
 }
 
@@ -392,6 +539,9 @@ void main() {
           ProviderScope(
             overrides: [
               posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishRecognitionRepositoryProvider.overrideWithValue(
+                _StubDishRecognitionRepository(),
+              ),
               dishCameraDriverProvider.overrideWithValue(
                 _UnavailableCameraDriver(),
               ),
@@ -460,6 +610,9 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishRecognitionRepositoryProvider.overrideWithValue(
+              _StubDishRecognitionRepository(),
+            ),
             dishCameraDriverProvider.overrideWithValue(
               _UnavailableCameraDriver(),
             ),
@@ -527,8 +680,10 @@ void main() {
                   required catalogProducts,
                   required captureSequence,
                   imagePath,
+                  imageBytes,
+                  threshold,
                 }) async =>
-                    const DishRecognitionResult.unrecognized(),
+                    (const DishRecognitionResult.unrecognized(), null),
               ),
             ],
             child: const MaterialApp(
@@ -605,6 +760,9 @@ void main() {
               key: ValueKey(c.size),
               overrides: [
                 posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+                dishRecognitionRepositoryProvider.overrideWithValue(
+                  _StubDishRecognitionRepository(),
+                ),
                 dishCameraDriverProvider.overrideWithValue(
                   _UnavailableCameraDriver(),
                 ),
@@ -655,6 +813,9 @@ void main() {
             overrides: [
               authRepositoryProvider.overrideWithValue(_StubAuthRepository()),
               posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishRecognitionRepositoryProvider.overrideWithValue(
+                _StubDishRecognitionRepository(),
+              ),
               dishCameraDriverProvider.overrideWithValue(
                 _UnavailableCameraDriver(),
               ),
@@ -851,6 +1012,131 @@ void main() {
 
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
+      },
+    );
+
+    testWidgets(
+      'API recognize failure shows error SnackBar without false Menu tidak terdeteksi modal',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                _UnavailableCameraDriver(),
+              ),
+              dishRecognizerProvider.overrideWithValue(
+                ({
+                  required category,
+                  required catalogProducts,
+                  required captureSequence,
+                  imagePath,
+                  imageBytes,
+                  threshold,
+                }) async =>
+                    (null, const NetworkFailure('Koneksi ke server timeout.')),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Koneksi ke server timeout.'), findsOneWidget);
+        expect(find.text('Menu tidak terdeteksi'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'API multi-quantity recognize result populates Detail Pesanan with exact qty and transfers to cartProvider',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final container = ProviderContainer(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishCameraDriverProvider.overrideWithValue(
+              _UnavailableCameraDriver(),
+            ),
+            dishRecognizerProvider.overrideWithValue(
+              ({
+                required category,
+                required catalogProducts,
+                required captureSequence,
+                imagePath,
+                imageBytes,
+                threshold,
+              }) async => (
+                const DishRecognitionResult(
+                  isRecognized: true,
+                  items: [
+                    DishOrderLine(
+                      product: PosProduct(
+                        id: 501,
+                        sku: 'NS-01',
+                        name: 'Nasi Putih',
+                        basePrice: 10000,
+                        categoryId: 1,
+                        categoryName: 'Menu Satuan',
+                        stock: 30,
+                        description: 'Nasi putih hangat',
+                        packagingInfo: 'Piring',
+                        imageUrl: '',
+                      ),
+                      qty: 2,
+                      fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+                      confidence: 0.94,
+                    ),
+                  ],
+                  totalItems: 2,
+                  grandTotal: 20000,
+                ),
+                null,
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Nasi Putih (x2)'), findsOneWidget);
+        expect(find.text('Rp 20.000'), findsNWidgets(2));
+
+        await tester.tap(find.text('Proses Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PaymentScreen), findsOneWidget);
+        expect(container.read(cartProvider).single.qty, 2);
+        expect(container.read(cartTotalAmountProvider), 20000);
       },
     );
   });

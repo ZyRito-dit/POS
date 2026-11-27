@@ -7,37 +7,45 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
+import 'package:pos_apps_umkm/core/errors/app_failure.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
 import 'package:pos_apps_umkm/core/services/dish_camera_service.dart';
 import 'package:pos_apps_umkm/core/utils/formatters.dart';
+import 'package:pos_apps_umkm/data/repositories/dish_recognition_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/home/widgets/kato_topbar.dart';
-import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_screen.dart';
 
 /// Signature fungsi pengenalan hidangan dari foto hasil tangkapan kamera.
-typedef DishRecognizeFn = Future<DishRecognitionResult> Function({
+typedef DishRecognizeFn = Future<(DishRecognitionResult?, AppFailure?)> Function({
   required DishRecognitionCategory category,
   required List<PosProduct> catalogProducts,
   required int captureSequence,
   String? imagePath,
+  Uint8List? imageBytes,
+  double? threshold,
 });
 
-/// Provider pengenalan hidangan agar mudah dihubungkan ke backend AI Vision
-/// maupun di-override pada pengujian terotomatisasi.
+/// Provider pengenalan hidangan yang terhubung ke endpoint backend
+/// `POST /api/v1/pos/recognize` dan dapat di-override pada pengujian.
 final dishRecognizerProvider = Provider<DishRecognizeFn>((ref) {
+  final repository = ref.watch(dishRecognitionRepositoryProvider);
   return ({
     required category,
     required catalogProducts,
     required captureSequence,
     imagePath,
-  }) async {
-    return DishRecognitionMatcher.buildResult(
+    imageBytes,
+    threshold,
+  }) {
+    return repository.recognize(
+      imagePath: imagePath,
+      imageBytes: imageBytes,
       category: category,
+      threshold: threshold,
       catalogProducts: catalogProducts,
-      captureSequence: captureSequence,
     );
   };
 });
@@ -69,6 +77,7 @@ class _DishRecognitionScanScreenState
   bool _isCapturedView = false;
   bool _isUnrecognizedVisible = false;
   String? _capturedImagePath;
+  String? _annotatedImageUrl;
   int _captureSequence = 0;
 
   List<DishDetectedBox> _currentBoxes = const [];
@@ -146,6 +155,7 @@ class _DishRecognitionScanScreenState
       _isCapturedView = false;
       _isUnrecognizedVisible = false;
       _capturedImagePath = null;
+      _annotatedImageUrl = null;
       _currentBoxes = const [];
       _lastShotLines = const [];
     });
@@ -168,25 +178,49 @@ class _DishRecognitionScanScreenState
     setState(() => _isCapturing = true);
     try {
       String? photoPath;
+      Uint8List? fallbackBytes;
       if (_cameraState.status == DishCameraStatus.ready) {
         final capturedFile = await _cameraSession.takePicture();
         photoPath = capturedFile?.path;
+        if (photoPath == null || photoPath.isEmpty) {
+          _showErrorSnackBar(
+            'Gagal mengambil foto dari kamera. Silakan coba lagi.',
+          );
+          return;
+        }
+      } else {
+        // Fallback aman untuk desktop / simulator tanpa kamera fisik.
+        final fallbackAsset = _activeCategory == DishRecognitionCategory.paket
+            ? 'assets/images/dish_menu_paket.png'
+            : 'assets/images/dish_satuan_nasi.png';
+        try {
+          final byteData = await rootBundle.load(fallbackAsset);
+          fallbackBytes = byteData.buffer.asUint8List();
+        } catch (_) {}
       }
 
       final catalogProducts = ref.read(posProductsProvider);
       final recognizer = ref.read(dishRecognizerProvider);
-      final result = await recognizer(
+      final (result, failure) = await recognizer(
         category: _activeCategory,
         catalogProducts: catalogProducts,
         captureSequence: _captureSequence,
         imagePath: photoPath,
+        imageBytes: fallbackBytes,
       );
 
       if (!mounted) return;
 
-      if (!result.isRecognized || result.boxes.isEmpty) {
+      if (failure != null) {
+        _showErrorSnackBar(failure.message);
+        return;
+      }
+
+      final shotLines = result?.effectiveLines ?? const <DishOrderLine>[];
+      if (result == null || !result.isRecognized || shotLines.isEmpty) {
         setState(() {
           _capturedImagePath = photoPath;
+          _annotatedImageUrl = result?.annotatedImageUrl;
           _isCapturedView = false;
           _isUnrecognizedVisible = true;
           _currentBoxes = const [];
@@ -195,17 +229,9 @@ class _DishRecognitionScanScreenState
         return;
       }
 
-      final shotLines = [
-        for (final box in result.boxes)
-          DishOrderLine(
-            product: box.product,
-            qty: 1,
-            fallbackAsset: box.fallbackAsset,
-          ),
-      ];
-
       setState(() {
         _capturedImagePath = photoPath;
+        _annotatedImageUrl = result.annotatedImageUrl;
         _isCapturedView = true;
         _isUnrecognizedVisible = false;
         _currentBoxes = result.boxes;
@@ -213,11 +239,39 @@ class _DishRecognitionScanScreenState
         _captureSequence += 1;
         _mergeShotIntoOrderLines(shotLines);
       });
+
+      if (result.unrecognizedCount > 0) {
+        _showInfoSnackBar(
+          '${shotLines.length} item dikenali (${result.unrecognizedCount} objek belum dikenali).',
+        );
+      }
     } finally {
       if (mounted) {
         setState(() => _isCapturing = false);
       }
     }
+  }
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: const Color(0xFFDC2626),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _showInfoSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: const Color(0xFF5247A1),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   void _mergeShotIntoOrderLines(List<DishOrderLine> shotLines) {
@@ -253,6 +307,7 @@ class _DishRecognitionScanScreenState
       _lastShotLines = const [];
       _currentBoxes = const [];
       _capturedImagePath = null;
+      _annotatedImageUrl = null;
       _isCapturedView = false;
       _isUnrecognizedVisible = false;
     });
@@ -264,6 +319,7 @@ class _DishRecognitionScanScreenState
       _isCapturedView = false;
       _isUnrecognizedVisible = false;
       _capturedImagePath = null;
+      _annotatedImageUrl = null;
       _currentBoxes = const [];
       _lastShotLines = const [];
     });
@@ -273,6 +329,7 @@ class _DishRecognitionScanScreenState
     setState(() {
       _isUnrecognizedVisible = false;
       _capturedImagePath = null;
+      _annotatedImageUrl = null;
       _currentBoxes = const [];
     });
   }
@@ -939,6 +996,37 @@ class _DishRecognitionScanScreenState
     required double boxWidth,
     required double boxHeight,
   }) {
+    final annotatedUrl = _annotatedImageUrl;
+    if (annotatedUrl != null && annotatedUrl.isNotEmpty) {
+      return Container(
+        color: const Color(0xFF1F2937),
+        child: Image.network(
+          annotatedUrl,
+          fit: BoxFit.contain,
+          loadingBuilder: (context, child, loadingProgress) {
+            if (loadingProgress == null) return child;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                _buildLocalOrFallbackPhoto(boxHeight: boxHeight),
+                const Center(
+                  child: CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 2.5,
+                  ),
+                ),
+              ],
+            );
+          },
+          errorBuilder: (context, error, stackTrace) =>
+              _buildLocalOrFallbackPhoto(boxHeight: boxHeight),
+        ),
+      );
+    }
+    return _buildLocalOrFallbackPhoto(boxHeight: boxHeight);
+  }
+
+  Widget _buildLocalOrFallbackPhoto({required double boxHeight}) {
     final path = _capturedImagePath;
     if (path != null && path.isNotEmpty) {
       return Image.file(

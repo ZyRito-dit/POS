@@ -109,6 +109,9 @@ class AuthTokenInterceptor extends Interceptor {
         if (tokenToUse != null && tokenToUse.isNotEmpty) {
           requestOptions.headers['Authorization'] = 'Bearer $tokenToUse';
           requestOptions.extra['is_retry'] = true;
+          if (requestOptions.data is FormData) {
+            requestOptions.data = (requestOptions.data as FormData).clone();
+          }
 
           final retryResponse = await _dio.fetch(requestOptions);
           return handler.resolve(retryResponse);
@@ -265,6 +268,8 @@ final dioProvider = Provider<Dio>((ref) {
         } else if (error.response?.statusCode == 400) {
           if (path.contains('/pos/checkout')) {
             suggestion = 'Validasi transaksi checkout gagal. Pastikan outlet aktif dan data pesanan sesuai.';
+          } else if (path.contains('/pos/recognize')) {
+            suggestion = 'Pemindaian AI gagal. Pastikan file gambar JPG/PNG dan tipe kategori (packet/nonpacket) valid.';
           } else if (path.contains('/auth/login')) {
             suggestion = 'Periksa kelengkapan input formulir login.';
           } else {
