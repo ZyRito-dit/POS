@@ -211,8 +211,12 @@ void main() {
         expect(find.text('Menu Satuan'), findsOneWidget);
         expect(
           find.text('2026 @ Kato POS. Hak Cipta Dilindungi Undang-Undang.'),
-          findsOneWidget,
+          findsNothing,
         );
+
+        final headerRect = tester.getRect(find.text('Dish Recognition'));
+        final promptRect = tester.getRect(find.text('Pilih Kategori Hidangan'));
+        expect(promptRect.top - headerRect.bottom, greaterThanOrEqualTo(100.0));
 
         final paketCardRect = tester.getRect(
           find.ancestor(

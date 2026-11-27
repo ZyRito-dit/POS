@@ -69,68 +69,51 @@ class _DishRecognitionScreenState extends State<DishRecognitionScreen> {
     final availableWidth =
         (screenSize.width - outerHorizontalInset).clamp(240.0, 2000.0);
 
+    final headerToMenuGap = isShort
+        ? 28.0
+        : (isMobile
+            ? (screenSize.height * 0.09).clamp(56.0, 96.0)
+            : (screenSize.height * 0.15).clamp(100.0, 150.0));
+
     return PaymentBackgroundScaffold(
       fillViewport: true,
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           // 1. Tombol Kembali Kiri Atas (aman dari tabrakan & mendukung iOS/Tablet)
           _buildTopNavigationBar(isShort: isShort),
 
-          // 2. Konten Utama: Logo, Judul Halaman, Subjudul, dan Kartu Kategori
-          Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: isShort ? 12 : (isMobile ? 20 : 28),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                _buildBrandLogoHeader(
-                  isMobile: isMobile,
-                  isTablet: isTablet,
-                  isShort: isShort,
-                ),
-                SizedBox(height: isShort ? 20 : (isMobile ? 32 : 52)),
-                Text(
-                  'Pilih Kategori Hidangan',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontFamily: 'Open Sans',
-                    fontWeight: FontWeight.w700,
-                    fontSize: isShort ? 17 : (isMobile ? 18 : 22),
-                    color: Colors.white,
-                    letterSpacing: 0,
-                  ),
-                ),
-                SizedBox(height: isShort ? 14 : (isMobile ? 20 : 26)),
-                _buildCategoryCards(
-                  availableWidth: availableWidth,
-                  isMobile: isMobile,
-                  isShort: isShort,
-                ),
-              ],
-            ),
+          SizedBox(height: isShort ? 8 : (isMobile ? 16 : 20)),
+
+          // 2. Header Brand LogoText & Judul Halaman di bagian atas
+          _buildBrandLogoHeader(
+            isMobile: isMobile,
+            isTablet: isTablet,
+            isShort: isShort,
           ),
 
-          // 3. Footer Hak Cipta di Bawah Layar
-          Padding(
-            padding: EdgeInsets.only(
-              top: isShort ? 8 : 16,
-              bottom: isShort ? 4 : 8,
-            ),
-            child: Text(
-              '2026 @ Kato POS. Hak Cipta Dilindungi Undang-Undang.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'Open Sans',
-                fontWeight: FontWeight.w400,
-                fontSize: isMobile ? 11.5 : 13,
-                color: Colors.white.withValues(alpha: 0.92),
-              ),
+          SizedBox(height: headerToMenuGap),
+
+          // 3. Judul Pilihan Kategori & Kartu Menu Paket / Satuan
+          Text(
+            'Pilih Kategori Hidangan',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontFamily: 'Open Sans',
+              fontWeight: FontWeight.w700,
+              fontSize: isShort ? 17 : (isMobile ? 18 : 22),
+              color: Colors.white,
+              letterSpacing: 0,
             ),
           ),
+          SizedBox(height: isShort ? 14 : (isMobile ? 20 : 28)),
+          _buildCategoryCards(
+            availableWidth: availableWidth,
+            isMobile: isMobile,
+            isShort: isShort,
+          ),
+          SizedBox(height: isShort ? 16 : 32),
         ],
       ),
     );
