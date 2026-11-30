@@ -685,14 +685,24 @@ class _DishRecognitionScanScreenState
       cartNotifier.setExactQuantity(line.product, line.qty);
     }
 
-    // Langsung arahkan ke QRIS tanpa mengubah preferensi Tunai/QRIS di halaman Home.
+    // Langsung arahkan ke QRIS tanpa mengubah preferensi Tunai/QRIS di halaman Home,
+    // lalu arahkan kembali ke halaman pemilihan Menu Paket & Satuan setelah lunas.
+    const qrisArgs = QrisPaymentRouteArgs(
+      allowCashSwitch: false,
+      successReturnRoute: AppRoutes.dishRecognition,
+      successReturnLabel: 'Pilih Kategori Menu',
+    );
     final router = GoRouter.maybeOf(context);
     if (router != null) {
-      await router.push(AppRoutes.paymentQris, extra: false);
+      await router.push(AppRoutes.paymentQris, extra: qrisArgs);
     } else {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => const QrisPaymentScreen(allowCashSwitch: false),
+          builder: (_) => QrisPaymentScreen(
+            allowCashSwitch: qrisArgs.allowCashSwitch,
+            successReturnRoute: qrisArgs.successReturnRoute,
+            successReturnLabel: qrisArgs.successReturnLabel,
+          ),
         ),
       );
     }

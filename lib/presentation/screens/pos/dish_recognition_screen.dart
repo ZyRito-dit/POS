@@ -72,8 +72,13 @@ class _DishRecognitionScreenState extends State<DishRecognitionScreen> {
             ? (screenSize.height * 0.09).clamp(56.0, 96.0)
             : (screenSize.height * 0.15).clamp(100.0, 150.0));
 
-    return PaymentBackgroundScaffold(
-      fillViewport: true,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack(context);
+      },
+      child: PaymentBackgroundScaffold(
+        fillViewport: true,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -113,6 +118,7 @@ class _DishRecognitionScreenState extends State<DishRecognitionScreen> {
           SizedBox(height: isShort ? 16 : 32),
         ],
       ),
+    ),
     );
   }
 

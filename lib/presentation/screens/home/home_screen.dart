@@ -55,7 +55,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         router.push(AppRoutes.dishRecognition);
       } else {
         Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const DishRecognitionScreen()),
+          MaterialPageRoute(
+            settings: const RouteSettings(name: AppRoutes.dishRecognition),
+            builder: (_) => const DishRecognitionScreen(),
+          ),
         );
       }
       return;

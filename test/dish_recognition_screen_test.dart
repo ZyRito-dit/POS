@@ -22,6 +22,8 @@ import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_screen.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/payment_success_screen.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/widgets/qris_code_display.dart';
 
 class _UnavailableCameraDriver implements DishCameraDriver {
   @override
@@ -112,6 +114,8 @@ class _FakeCameraController extends CameraController {
   final void Function(_FakeCameraController controller)? onControllerCreated;
   onLatestImageAvailable? _streamCallback;
   bool streamStoppedOnCapture = false;
+  final List<FlashMode> flashModesSet = [];
+  FlashMode? flashModeAtCapture;
 
   @override
   Future<void> initialize() async {
@@ -119,8 +123,15 @@ class _FakeCameraController extends CameraController {
       isInitialized: true,
       previewSize: _simulatedPreviewSize,
       deviceOrientation: _initialOrientation,
+      flashMode: FlashMode.auto,
     );
     onControllerCreated?.call(this);
+  }
+
+  @override
+  Future<void> setFlashMode(FlashMode mode) async {
+    flashModesSet.add(mode);
+    value = value.copyWith(flashMode: mode);
   }
 
   @override
@@ -188,7 +199,10 @@ class _FakeCameraController extends CameraController {
   }
 
   @override
-  Future<XFile> takePicture() async => XFile('stub_captured_tray.jpg');
+  Future<XFile> takePicture() async {
+    flashModeAtCapture = value.flashMode;
+    return XFile('stub_captured_tray.jpg');
+  }
 
   @override
   Widget buildPreview() => const ColoredBox(color: Color(0xFF1F2937));
@@ -2280,5 +2294,202 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Completing QRIS payment from AI Dish Recognition shows PaymentSuccessScreen (Cetak Struk + Pilih Kategori Menu) and returns directly to DishRecognitionScreen (Menu Paket & Menu Satuan)',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final container = ProviderContainer(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(_StubAuthRepository()),
+            posRepositoryProvider.overrideWithValue(
+              _CheckoutSuccessStubPosRepository(),
+            ),
+            dishRecognitionRepositoryProvider.overrideWithValue(
+              _StubDishRecognitionRepository(),
+            ),
+            dishCameraDriverProvider.overrideWithValue(
+              _UnavailableCameraDriver(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const NexSellApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Login -> Drawer -> AI Dish Recognition -> Menu Satuan
+        await tester.enterText(
+          find.byType(TextFormField).first,
+          'kasir@katopos.id',
+        );
+        await tester.enterText(find.byType(TextFormField).last, 'password');
+        await tester.tap(find.text('Masuk'));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Menu Utama'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('AI Dish Recognition'));
+        await tester.pumpAndSettle();
+        expect(find.byType(DishRecognitionScreen), findsOneWidget);
+
+        await tester.tap(find.text('Menu Satuan'));
+        await tester.pumpAndSettle();
+        expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
+
+        // Scan -> Proses Pembayaran -> QrisPaymentScreen
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Proses Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.byType(QrisPaymentScreen), findsOneWidget);
+
+        // Pelunasan QRIS -> PaymentSuccessScreen dengan tombol Cetak Struk + Pilih Kategori Menu
+        await tester.tap(find.byType(QrisCodeDisplay));
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(find.byType(PaymentSuccessScreen), findsOneWidget);
+        expect(find.text('Pembayaran Berhasil!'), findsOneWidget);
+        expect(find.text('Cetak Struk'), findsOneWidget);
+        expect(find.text('Pilih Kategori Menu'), findsOneWidget);
+        expect(find.text('Kembali ke Katalog'), findsNothing);
+
+        // Tap Pilih Kategori Menu -> langsung balik ke pemilihan Menu Paket & Menu Satuan
+        await tester.tap(find.text('Pilih Kategori Menu'));
+        await tester.pumpAndSettle();
+        expect(find.byType(DishRecognitionScreen), findsOneWidget);
+        expect(find.text('Pilih Kategori Hidangan'), findsOneWidget);
+        expect(find.text('Menu Paket'), findsOneWidget);
+        expect(find.text('Menu Satuan'), findsOneWidget);
+
+        // Tombol Kembali dari DishRecognitionScreen tetap aman kembali ke HomeScreen
+        await tester.tap(find.text('Kembali'));
+        await tester.pumpAndSettle();
+        expect(find.text('Kato & Co. Sudirman'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Camera session disables auto-flash (FlashMode.off) on initialization and keeps flash off when Ambil Gambar is pressed',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishRecognitionRepositoryProvider.overrideWithValue(
+                _StubDishRecognitionRepository(),
+              ),
+              dishCameraDriverProvider.overrideWithValue(
+                _ReadyCameraDriver(
+                  deviceOrientation: DeviceOrientation.landscapeLeft,
+                  onControllerCreated: (c) => activeController = c,
+                ),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(activeController, isNotNull);
+        expect(activeController!.flashModesSet, contains(FlashMode.off));
+        expect(activeController!.value.flashMode, FlashMode.off);
+
+        // Simulasikan OS mereset flash kembali ke auto sebelum tombol ditekan
+        await activeController!.setFlashMode(FlashMode.auto);
+        expect(activeController!.value.flashMode, FlashMode.auto);
+
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+
+        expect(activeController!.flashModeAtCapture, FlashMode.off);
+        expect(activeController!.value.flashMode, FlashMode.off);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
+}
+
+class _CheckoutSuccessStubPosRepository extends _StubPosRepository {
+  @override
+  Future<(CheckoutResult?, AppFailure?)> checkout({
+    int? saleId,
+    required int outletId,
+    required String paymentMethod,
+    int? cashReceived,
+    required List<CartItem> items,
+    String receiptFormat = 'A',
+    String? idempotencyKey,
+  }) async {
+    final total = items.fold<int>(0, (sum, i) => sum + i.subtotal);
+    return (
+      CheckoutResult(
+        saleId: saleId ?? 501,
+        invoiceNumber: 'INV-AI-501',
+        totalAmount: total,
+        paymentMethod: 'QRIS',
+        paymentStatus: 'UNPAID',
+        cashierName: 'Sekarisma Putri',
+        terminalCode: 'Kato & Co. Sudirman',
+        items: items,
+      ),
+      null,
+    );
+  }
+
+  @override
+  Future<(QrisPaymentInfo?, AppFailure?)> initiateQris({
+    required int saleId,
+    String? idempotencyKey,
+  }) async {
+    return (
+      QrisPaymentInfo(
+        paymentId: 901,
+        saleId: saleId,
+        amount: 58000,
+        qrString: '00020101021226680016ID.CO.KATOPOS.WWW',
+        paymentStatus: 'PENDING',
+        expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+      ),
+      null,
+    );
+  }
+
+  @override
+  Future<(QrisPaymentInfo?, AppFailure?)> checkPaymentStatus({
+    required int paymentId,
+  }) async {
+    return (
+      QrisPaymentInfo(
+        paymentId: paymentId,
+        saleId: 501,
+        amount: 58000,
+        qrString: '00020101021226680016ID.CO.KATOPOS.WWW',
+        paymentStatus: 'PENDING',
+        expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+      ),
+      null,
+    );
+  }
 }

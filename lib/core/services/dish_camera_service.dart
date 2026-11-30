@@ -133,6 +133,9 @@ class DishCameraSession {
         return const DishCameraState(status: DishCameraStatus.unavailable);
       }
 
+      // Matikan auto-flash bawaan camera plugin agar tidak memicu kilat LED saat capture.
+      await _ensureFlashOff(pendingController);
+
       _controller = pendingController;
       pendingController = null;
       return DishCameraState(
@@ -254,6 +257,7 @@ class DishCameraSession {
       return null;
     }
     try {
+      await _ensureFlashOff(controller);
       if (controller.value.isStreamingImages) {
         await stopImageStream();
       }
@@ -262,6 +266,18 @@ class DishCameraSession {
       return null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Mengunci mode flash ke [FlashMode.off] bila didukung perangkat agar tombol
+  /// "Ambil Gambar" tidak menyalakan kilat otomatis.
+  Future<void> _ensureFlashOff(CameraController controller) async {
+    try {
+      if (controller.value.flashMode != FlashMode.off) {
+        await controller.setFlashMode(FlashMode.off);
+      }
+    } catch (_) {
+      // Sebagian perangkat/tablet tidak memiliki modul flash fisik.
     }
   }
 

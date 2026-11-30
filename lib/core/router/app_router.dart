@@ -95,13 +95,27 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.paymentQris,
         name: 'paymentQris',
-        pageBuilder: (context, state) => _buildSlideUpPage(
-          context: context,
-          state: state,
-          child: QrisPaymentScreen(
-            allowCashSwitch: state.extra is bool ? state.extra as bool : true,
-          ),
-        ),
+        pageBuilder: (context, state) {
+          final extra = state.extra;
+          if (extra is QrisPaymentRouteArgs) {
+            return _buildSlideUpPage(
+              context: context,
+              state: state,
+              child: QrisPaymentScreen(
+                allowCashSwitch: extra.allowCashSwitch,
+                successReturnRoute: extra.successReturnRoute,
+                successReturnLabel: extra.successReturnLabel,
+              ),
+            );
+          }
+          return _buildSlideUpPage(
+            context: context,
+            state: state,
+            child: QrisPaymentScreen(
+              allowCashSwitch: extra is bool ? extra : true,
+            ),
+          );
+        },
       ),
       GoRoute(
         path: AppRoutes.payment,
@@ -116,7 +130,15 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.paymentSuccess,
         name: 'paymentSuccess',
         builder: (context, state) {
-          final sale = state.extra as SaleRecord?;
+          final extra = state.extra;
+          if (extra is PaymentSuccessRouteArgs) {
+            return PaymentSuccessScreen(
+              saleRecord: extra.saleRecord,
+              returnRoute: extra.returnRoute,
+              returnLabel: extra.returnLabel,
+            );
+          }
+          final sale = extra as SaleRecord?;
           return PaymentSuccessScreen(saleRecord: sale);
         },
       ),

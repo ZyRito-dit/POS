@@ -9,15 +9,34 @@ import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/thermal_receipt_preview_dialog.dart';
 
+/// Konfigurasi navigasi ke [PaymentSuccessScreen] beserta tujuan kembali
+/// setelah transaksi selesai.
+class PaymentSuccessRouteArgs {
+  final SaleRecord? saleRecord;
+  final String returnRoute;
+  final String returnLabel;
+
+  const PaymentSuccessRouteArgs({
+    this.saleRecord,
+    this.returnRoute = AppRoutes.home,
+    this.returnLabel = 'Kembali ke Katalog',
+  });
+}
+
 /// Halaman Pembayaran Berhasil & Pemilihan Format Struk Kato POS sesuai Gambar 1.
 /// Dilengkapi opsi format struk ("Dengan Total" & "Tanpa Total"), tombol Cetak Struk
-/// yang menampilkan pratinjau struk termal 58mm (Gambar 2 & 3), serta tombol Kembali ke Katalog.
+/// yang menampilkan pratinjau struk termal 58mm (Gambar 2 & 3), serta tombol kembali
+/// menuju halaman asal (Katalog Home atau pemilihan Menu Paket & Satuan).
 class PaymentSuccessScreen extends ConsumerStatefulWidget {
   final SaleRecord? saleRecord;
+  final String returnRoute;
+  final String returnLabel;
 
   const PaymentSuccessScreen({
     super.key,
     this.saleRecord,
+    this.returnRoute = AppRoutes.home,
+    this.returnLabel = 'Kembali ke Katalog',
   });
 
   @override
@@ -37,6 +56,25 @@ class _PaymentSuccessScreenState extends ConsumerState<PaymentSuccessScreen> {
         sale: sale,
         showTotals: _selectedReceiptFormat == 'A',
       ),
+    );
+  }
+
+  void _handleReturn() {
+    ref.read(notificationsProvider.notifier).fetchNotifications();
+    // Refresh katalog stok agar sisa stok terbaru langsung tersinkronisasi
+    final activeOutlet = ref.read(selectedOutletProvider);
+    ref.read(posProductsProvider.notifier).fetchCatalog(
+          outletId: activeOutlet?.id,
+        );
+
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      router.go(widget.returnRoute);
+      return;
+    }
+
+    Navigator.of(context).popUntil(
+      (route) => route.settings.name == widget.returnRoute || route.isFirst,
     );
   }
 
@@ -64,8 +102,13 @@ class _PaymentSuccessScreenState extends ConsumerState<PaymentSuccessScreen> {
     final isMobile = MediaQuery.sizeOf(context).width < 600;
     final isCash = sale.paymentMethod == PaymentMethod.cash;
 
-    return PaymentBackgroundScaffold(
-      child: Container(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleReturn();
+      },
+      child: PaymentBackgroundScaffold(
+        child: Container(
         width: double.infinity,
         constraints: BoxConstraints(maxWidth: isMobile ? 420 : 480),
         decoration: BoxDecoration(
@@ -266,22 +309,12 @@ class _PaymentSuccessScreenState extends ConsumerState<PaymentSuccessScreen> {
                 ),
                 const SizedBox(width: 12),
 
-                // Tombol Kembali ke Katalog (Outlined Style)
+                // Tombol Kembali (ke Katalog atau ke Pilihan Menu AI)
                 Expanded(
                   child: SizedBox(
                     height: 44,
                     child: OutlinedButton(
-                      onPressed: () {
-                        ref
-                            .read(notificationsProvider.notifier)
-                            .fetchNotifications();
-                        // Refresh katalog stok saat kasir menekan tombol Kembali ke Katalog
-                        final activeOutlet = ref.read(selectedOutletProvider);
-                        ref.read(posProductsProvider.notifier).fetchCatalog(
-                              outletId: activeOutlet?.id,
-                            );
-                        context.go(AppRoutes.home);
-                      },
+                      onPressed: _handleReturn,
                       style: OutlinedButton.styleFrom(
                         side: const BorderSide(
                           color: Color(0xFF5247A1),
@@ -294,11 +327,11 @@ class _PaymentSuccessScreenState extends ConsumerState<PaymentSuccessScreen> {
                         foregroundColor: const Color(0xFF5247A1),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
-                      child: const FittedBox(
+                      child: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          'Kembali ke Katalog',
-                          style: TextStyle(
+                          widget.returnLabel,
+                          style: const TextStyle(
                             fontFamily: 'Open Sans',
                             fontWeight: FontWeight.w600,
                             fontSize: 13,
@@ -313,6 +346,7 @@ class _PaymentSuccessScreenState extends ConsumerState<PaymentSuccessScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

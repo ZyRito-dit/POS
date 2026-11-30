@@ -13,6 +13,20 @@ import 'package:pos_apps_umkm/presentation/screens/pos/payment_success_screen.da
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/qris_code_display.dart';
 
+/// Konfigurasi rute menuju [QrisPaymentScreen], termasuk apakah opsi tunai
+/// diperbolehkan dan halaman tujuan setelah pembayaran QRIS berhasil.
+class QrisPaymentRouteArgs {
+  final bool allowCashSwitch;
+  final String successReturnRoute;
+  final String successReturnLabel;
+
+  const QrisPaymentRouteArgs({
+    this.allowCashSwitch = true,
+    this.successReturnRoute = AppRoutes.home,
+    this.successReturnLabel = 'Kembali ke Katalog',
+  });
+}
+
 /// Halaman Pembayaran QRIS Dinamis Kato POS sesuai Gambar 2.
 /// Menampilkan template background ungu dengan shape lengkung login/lupa password,
 /// kartu putih elegan di tengah, kode QR dengan bingkai scanner sudut 4 sisi,
@@ -24,9 +38,17 @@ class QrisPaymentScreen extends ConsumerStatefulWidget {
   /// `false` agar pembayaran murni hanya melalui QRIS.
   final bool allowCashSwitch;
 
+  /// Rute tujuan tombol kembali pada [PaymentSuccessScreen] setelah pelunasan.
+  final String? successReturnRoute;
+
+  /// Label tombol kembali pada [PaymentSuccessScreen] setelah pelunasan.
+  final String? successReturnLabel;
+
   const QrisPaymentScreen({
     super.key,
     this.allowCashSwitch = true,
+    this.successReturnRoute,
+    this.successReturnLabel,
   });
 
   @override
@@ -354,15 +376,33 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     if (!mounted) return;
 
     // Navigasi ke Halaman Pembayaran Berhasil & Format Struk (Gambar 1)
+    final resolvedReturnRoute = widget.successReturnRoute ??
+        (widget.allowCashSwitch ? AppRoutes.home : AppRoutes.dishRecognition);
+    final resolvedReturnLabel = widget.successReturnLabel ??
+        (resolvedReturnRoute == AppRoutes.dishRecognition
+            ? 'Pilih Kategori Menu'
+            : 'Kembali ke Katalog');
+
     final router = GoRouter.maybeOf(context);
     if (router != null) {
-      router.go(AppRoutes.paymentSuccess, extra: completedRecord);
+      router.go(
+        AppRoutes.paymentSuccess,
+        extra: PaymentSuccessRouteArgs(
+          saleRecord: completedRecord,
+          returnRoute: resolvedReturnRoute,
+          returnLabel: resolvedReturnLabel,
+        ),
+      );
       return;
     }
 
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => PaymentSuccessScreen(saleRecord: completedRecord),
+        builder: (_) => PaymentSuccessScreen(
+          saleRecord: completedRecord,
+          returnRoute: resolvedReturnRoute,
+          returnLabel: resolvedReturnLabel,
+        ),
       ),
     );
   }
