@@ -2357,7 +2357,8 @@ void main() {
         // Pelunasan QRIS -> PaymentSuccessScreen dengan tombol Cetak Struk + Pilih Kategori Menu
         await tester.tap(find.byType(QrisCodeDisplay));
         await tester.pump();
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
         expect(find.byType(PaymentSuccessScreen), findsOneWidget);
         expect(find.text('Pembayaran Berhasil!'), findsOneWidget);
         expect(find.text('Cetak Struk'), findsOneWidget);
