@@ -2446,13 +2446,21 @@ class _CheckoutSuccessStubPosRepository extends _StubPosRepository {
     return (
       CheckoutResult(
         saleId: saleId ?? 501,
-        invoiceNumber: 'INV-AI-501',
-        totalAmount: total,
-        paymentMethod: 'QRIS',
-        paymentStatus: 'UNPAID',
+        transactionNo: 'INV-AI-501',
+        outletName: 'Kato & Co. Sudirman',
         cashierName: 'Sekarisma Putri',
-        terminalCode: 'Kato & Co. Sudirman',
-        items: items,
+        status: 'PENDING',
+        paymentStatus: 'UNPAID',
+        paymentMethod: 'QRIS',
+        totalAmount: total,
+        paidAmount: 0,
+        changeAmount: 0,
+        discountAmount: 0,
+        taxAmount: 0,
+        subtotal: total,
+        receiptFormat: receiptFormat,
+        createdAt: DateTime.now(),
+        items: const [],
       ),
       null,
     );
@@ -2464,13 +2472,12 @@ class _CheckoutSuccessStubPosRepository extends _StubPosRepository {
     String? idempotencyKey,
   }) async {
     return (
-      QrisPaymentInfo(
+      const QrisPaymentInfo(
         paymentId: 901,
-        saleId: saleId,
+        saleId: 501,
         amount: 58000,
-        qrString: '00020101021226680016ID.CO.KATOPOS.WWW',
-        paymentStatus: 'PENDING',
-        expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+        status: 'PENDING',
+        qrPayload: '00020101021226680016ID.CO.KATOPOS.WWW',
       ),
       null,
     );
@@ -2485,9 +2492,8 @@ class _CheckoutSuccessStubPosRepository extends _StubPosRepository {
         paymentId: paymentId,
         saleId: 501,
         amount: 58000,
-        qrString: '00020101021226680016ID.CO.KATOPOS.WWW',
-        paymentStatus: 'PENDING',
-        expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+        status: 'PENDING',
+        qrPayload: '00020101021226680016ID.CO.KATOPOS.WWW',
       ),
       null,
     );
