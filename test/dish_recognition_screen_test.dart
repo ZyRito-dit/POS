@@ -1029,41 +1029,57 @@ void main() {
     );
 
     test(
-      'DishCameraViewportGeometry maintains 1:1 sensor aspect without distortion or excessive zoom',
+      'DishCameraViewportGeometry fills stage full-frame while maintaining 1:1 sensor aspect without distortion',
       () {
         final cases = [
-          // Tablet Landscape (16:9 stream in ~1.42 stage)
-          (w: 864.0, h: 608.0, ratio: 16 / 9),
+          // Tablet Landscape (16:9 stream in ~920x736 stage)
+          (w: 920.0, h: 736.0, ratio: 16 / 9),
           // Tablet Landscape (4:3 stream)
-          (w: 864.0, h: 608.0, ratio: 4 / 3),
-          // Tablet Portrait (9:16 stream in ~450x1090 stage)
-          (w: 450.0, h: 1090.0, ratio: 9 / 16),
-          // Phone Portrait (9:16 stream in ~362x330 stage)
-          (w: 362.0, h: 330.0, ratio: 9 / 16),
+          (w: 920.0, h: 736.0, ratio: 4 / 3),
+          // Tablet Portrait (9:16 stream in ~490x1216 stage)
+          (w: 490.0, h: 1216.0, ratio: 9 / 16),
+          // Phone Portrait (9:16 stream in ~390x436 stage)
+          (w: 390.0, h: 436.0, ratio: 9 / 16),
           // Phone Portrait (3:4 stream)
-          (w: 362.0, h: 330.0, ratio: 3 / 4),
+          (w: 390.0, h: 436.0, ratio: 3 / 4),
           // Phone Landscape (16:9 stream)
-          (w: 546.0, h: 210.0, ratio: 16 / 9),
+          (w: 574.0, h: 306.0, ratio: 16 / 9),
         ];
 
         for (final c in cases) {
-          final geo = DishCameraViewportGeometry.compute(
+          final full = DishCameraViewportGeometry.compute(
             maxWidth: c.w,
             maxHeight: c.h,
             previewAspectRatio: c.ratio,
           );
-          expect(geo.frameSize.width, lessThanOrEqualTo(c.w + 0.01));
-          expect(geo.frameSize.height, lessThanOrEqualTo(c.h + 0.01));
+          expect(full.frameSize.width, closeTo(c.w, 0.01));
+          expect(full.frameSize.height, closeTo(c.h, 0.01));
           expect(
-            (geo.renderSize.width / geo.renderSize.height - c.ratio).abs(),
+            (full.renderSize.width / full.renderSize.height - c.ratio).abs(),
+            lessThan(0.001),
+          );
+          expect(full.renderSize.width, greaterThanOrEqualTo(full.frameSize.width - 0.01));
+          expect(full.renderSize.height, greaterThanOrEqualTo(full.frameSize.height - 0.01));
+
+          // Optional finite crop cap remains honored when requested explicitly
+          final capped = DishCameraViewportGeometry.compute(
+            maxWidth: c.w,
+            maxHeight: c.h,
+            previewAspectRatio: c.ratio,
+            maxCropFactor: 1.28,
+          );
+          expect(capped.frameSize.width, lessThanOrEqualTo(c.w + 0.01));
+          expect(capped.frameSize.height, lessThanOrEqualTo(c.h + 0.01));
+          expect(
+            (capped.renderSize.width / capped.renderSize.height - c.ratio).abs(),
             lessThan(0.001),
           );
           expect(
-            geo.renderSize.width / geo.frameSize.width,
+            capped.renderSize.width / capped.frameSize.width,
             lessThanOrEqualTo(1.281),
           );
           expect(
-            geo.renderSize.height / geo.frameSize.height,
+            capped.renderSize.height / capped.frameSize.height,
             lessThanOrEqualTo(1.281),
           );
         }
@@ -1071,9 +1087,9 @@ void main() {
     );
 
     testWidgets(
-      'Live CameraPreview keeps 1:1 natural UI proportions across Tablet Landscape & Phone Portrait even with mismatched sensor orientation',
+      'Live CameraPreview renders full-frame 1:1 proportions with overlaid controls across Tablet & Phone orientations',
       (WidgetTester tester) async {
-        // 1. Tablet Landscape (1280x800) with accelerometer still reporting portraitUp
+        // 1. Tablet Landscape (1280x800) with accelerometer reporting portraitUp
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1.0;
 
@@ -1098,64 +1114,116 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final tabletFrame = tester.getSize(
+        final tabletStageRect = tester.getRect(
+          find.byKey(const ValueKey('dish-camera-stage')),
+        );
+        final tabletFrameRect = tester.getRect(
           find.byKey(const ValueKey('live-camera-viewport-frame')),
         );
         final tabletRender = tester.getSize(
           find.byKey(const ValueKey('live-camera-render-surface')),
         );
+        expect(tabletFrameRect.width, closeTo(tabletStageRect.width, 0.5));
+        expect(tabletFrameRect.height, closeTo(tabletStageRect.height, 0.5));
         expect(tabletRender.width, greaterThan(tabletRender.height));
         expect(
           (tabletRender.width / tabletRender.height - (16 / 9)).abs(),
           lessThan(0.01),
         );
         expect(
-          tabletRender.width / tabletFrame.width,
-          lessThanOrEqualTo(1.281),
+          tabletRender.width,
+          greaterThanOrEqualTo(tabletFrameRect.width - 0.5),
         );
+        expect(
+          tabletRender.height,
+          greaterThanOrEqualTo(tabletFrameRect.height - 0.5),
+        );
+
+        final tabletAiRect = tester.getRect(
+          find.byKey(const ValueKey('live-ai-status-pill')),
+        );
+        final tabletCategoryRect = tester.getRect(find.text('Menu Satuan'));
+        final tabletCaptureRect = tester.getRect(find.text('Ambil Gambar'));
+        expect(tabletAiRect.top, greaterThanOrEqualTo(tabletStageRect.top));
+        expect(tabletAiRect.left, greaterThanOrEqualTo(tabletStageRect.left));
+        expect(tabletCategoryRect.right, lessThanOrEqualTo(tabletStageRect.right));
+        expect(tabletCaptureRect.bottom, lessThanOrEqualTo(tabletStageRect.bottom));
+        expect(tabletAiRect.bottom, lessThan(tabletCaptureRect.top));
+        expect(tabletCategoryRect.bottom, lessThan(tabletCaptureRect.top));
+        expect(tabletAiRect.right, lessThan(tabletCategoryRect.left));
         expect(tester.takeException(), isNull);
 
-        // 2. Phone Portrait (390x844) with accelerometer reporting landscapeLeft
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1.0;
+        // 2. Phone Portrait (390x844), Narrow Phone (320x640), Phone Landscape (844x360)
+        for (final size in [
+          const Size(390, 844),
+          const Size(320, 640),
+          const Size(844, 360),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
 
-        await tester.pumpWidget(
-          ProviderScope(
-            key: const ValueKey('ready-phone'),
-            overrides: [
-              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
-              dishCameraDriverProvider.overrideWithValue(
-                const _ReadyCameraDriver(
-                  deviceOrientation: DeviceOrientation.landscapeLeft,
-                  previewSize: Size(1280, 720),
+          await tester.pumpWidget(
+            ProviderScope(
+              key: ValueKey('ready-${size.width}x${size.height}'),
+              overrides: [
+                posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+                dishCameraDriverProvider.overrideWithValue(
+                  const _ReadyCameraDriver(
+                    deviceOrientation: DeviceOrientation.landscapeLeft,
+                    previewSize: Size(1280, 720),
+                  ),
+                ),
+              ],
+              child: const MaterialApp(
+                home: DishRecognitionScanScreen(
+                  initialCategory: DishRecognitionCategory.paket,
                 ),
               ),
-            ],
-            child: const MaterialApp(
-              home: DishRecognitionScanScreen(
-                initialCategory: DishRecognitionCategory.paket,
-              ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        final phoneFrame = tester.getSize(
-          find.byKey(const ValueKey('live-camera-viewport-frame')),
-        );
-        final phoneRender = tester.getSize(
-          find.byKey(const ValueKey('live-camera-render-surface')),
-        );
-        expect(phoneRender.height, greaterThan(phoneRender.width));
-        expect(
-          (phoneRender.width / phoneRender.height - (9 / 16)).abs(),
-          lessThan(0.01),
-        );
-        expect(
-          phoneRender.height / phoneFrame.height,
-          lessThanOrEqualTo(1.281),
-        );
-        expect(tester.takeException(), isNull);
+          final stageRect = tester.getRect(
+            find.byKey(const ValueKey('dish-camera-stage')),
+          );
+          final frameRect = tester.getRect(
+            find.byKey(const ValueKey('live-camera-viewport-frame')),
+          );
+          final renderSize = tester.getSize(
+            find.byKey(const ValueKey('live-camera-render-surface')),
+          );
+          expect(frameRect.width, closeTo(stageRect.width, 0.5));
+          expect(frameRect.height, closeTo(stageRect.height, 0.5));
+          final isStagePortrait = size.height > size.width;
+          if (isStagePortrait) {
+            expect(renderSize.height, greaterThan(renderSize.width));
+            expect(
+              (renderSize.width / renderSize.height - (9 / 16)).abs(),
+              lessThan(0.01),
+            );
+          } else {
+            expect(renderSize.width, greaterThan(renderSize.height));
+            expect(
+              (renderSize.width / renderSize.height - (16 / 9)).abs(),
+              lessThan(0.01),
+            );
+          }
+          expect(renderSize.width, greaterThanOrEqualTo(frameRect.width - 0.5));
+          expect(renderSize.height, greaterThanOrEqualTo(frameRect.height - 0.5));
+
+          final aiRect = tester.getRect(
+            find.byKey(const ValueKey('live-ai-status-pill')),
+          );
+          final categoryRect = tester.getRect(find.text('Menu Paket'));
+          final captureRect = tester.getRect(find.text('Ambil Gambar'));
+          expect(aiRect.top, greaterThanOrEqualTo(stageRect.top));
+          expect(categoryRect.right, lessThanOrEqualTo(stageRect.right));
+          expect(captureRect.bottom, lessThanOrEqualTo(stageRect.bottom));
+          expect(aiRect.bottom, lessThan(captureRect.top));
+          expect(categoryRect.bottom, lessThan(captureRect.top));
+          expect(aiRect.right, lessThan(categoryRect.left));
+          expect(tester.takeException(), isNull);
+        }
 
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
@@ -1203,6 +1271,70 @@ void main() {
 
         expect(find.text('Koneksi ke server timeout.'), findsOneWidget);
         expect(find.text('Menu tidak terdeteksi'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Ready camera automatically resumes Live AI Siaga stream after Ambil Gambar fails on backend',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishCameraDriverProvider.overrideWithValue(
+                _ReadyCameraDriver(
+                  deviceOrientation: DeviceOrientation.landscapeLeft,
+                  enableStreaming: true,
+                  onControllerCreated: (ctrl) => activeController = ctrl,
+                ),
+              ),
+              dishRecognizerProvider.overrideWithValue(
+                ({
+                  required category,
+                  required catalogProducts,
+                  required captureSequence,
+                  imagePath,
+                  imageBytes,
+                  threshold,
+                }) async =>
+                    (
+                  null,
+                  const ServerFailure(
+                    'gagal memproses gambar pada AI Recognizer: Client.Timeout exceeded',
+                  ),
+                ),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(find.text('Live AI Siaga'), findsOneWidget);
+
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('gagal memproses gambar pada AI Recognizer'),
+          findsOneWidget,
+        );
+        // Must resume live stream ('Live AI Siaga'), not stall at 'Live Kamera'
+        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(find.text('Live AI Siaga'), findsOneWidget);
+        expect(find.text('Live Kamera'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

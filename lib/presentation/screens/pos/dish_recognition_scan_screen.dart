@@ -427,6 +427,7 @@ class _DishRecognitionScanScreenState
     _scanEpoch += 1;
     final epoch = _scanEpoch;
     final activeCategory = _activeCategory;
+    var resumeLiveAfterError = false;
     setState(() {
       _isCapturing = true;
       _isLiveScanning = false;
@@ -448,9 +449,7 @@ class _DishRecognitionScanScreenState
           _showErrorSnackBar(
             'Gagal mengambil foto dari kamera. Silakan coba lagi.',
           );
-          if (_liveAutoDetectEnabled) {
-            _startLiveStreamDetection();
-          }
+          resumeLiveAfterError = true;
           return;
         }
       } else {
@@ -488,10 +487,7 @@ class _DishRecognitionScanScreenState
 
       if (failure != null) {
         _showErrorSnackBar(failure.message);
-        if (_cameraState.status == DishCameraStatus.ready &&
-            _liveAutoDetectEnabled) {
-          _startLiveStreamDetection();
-        }
+        resumeLiveAfterError = true;
         return;
       }
 
@@ -543,6 +539,12 @@ class _DishRecognitionScanScreenState
       if (epoch == _scanEpoch) {
         if (mounted) {
           setState(() => _isCapturing = false);
+          if (resumeLiveAfterError &&
+              !_isCapturedView &&
+              _cameraState.status == DishCameraStatus.ready &&
+              _liveAutoDetectEnabled) {
+            _startLiveStreamDetection();
+          }
         } else {
           _isCapturing = false;
         }
@@ -847,6 +849,7 @@ class _DishRecognitionScanScreenState
     required bool isShort,
   }) {
     return Container(
+      key: const ValueKey('dish-camera-stage'),
       color: const Color(0xFF4F5256),
       child: Stack(
         fit: StackFit.expand,
@@ -869,15 +872,40 @@ class _DishRecognitionScanScreenState
               isShort: isShort,
             ),
 
-          // 2. Overlay "Menu tidak terdeteksi" atau "Stok Menu Habis"
+          // 2. Scrim tipis di sisi atas agar badge Live AI & mode tetap terbaca jelas di atas kamera full-frame
+          if (!_hasBlockingModal &&
+              (_isCapturedView ||
+                  _cameraState.status == DishCameraStatus.ready))
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: isShort ? 66 : 82,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.36),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+          // 3. Overlay "Menu tidak terdeteksi" atau "Stok Menu Habis"
           if (_hasBlockingModal)
             _buildStageAlertOverlay(isMobile: isMobile, isShort: isShort),
 
-          // 3. Baris Badge Status Live AI & Mode Kategori Aktif di Bagian Atas
+          // 4. Baris Badge Status Live AI & Mode Kategori Aktif (timpa di atas frame kamera)
           Positioned(
-            top: isShort ? 10 : 16,
-            left: isShort ? 12 : 20,
-            right: isShort ? 12 : 20,
+            top: isShort ? 10 : 14,
+            left: isShort ? 12 : 16,
+            right: isShort ? 12 : 16,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -890,9 +918,14 @@ class _DishRecognitionScanScreenState
                 const SizedBox(width: 8),
                 Material(
                   color: Colors.white,
-                  elevation: 3,
-                  shadowColor: Colors.black.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(100),
+                  elevation: 4,
+                  shadowColor: Colors.black.withValues(alpha: 0.28),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(100),
+                    side: BorderSide(
+                      color: Colors.black.withValues(alpha: 0.08),
+                    ),
+                  ),
                   child: InkWell(
                     onTap: _toggleCategoryMode,
                     borderRadius: BorderRadius.circular(100),
@@ -952,8 +985,15 @@ class _DishRecognitionScanScreenState
 
     return Material(
       key: const ValueKey('live-ai-status-pill'),
-      color: Colors.black.withValues(alpha: 0.62),
-      borderRadius: BorderRadius.circular(100),
+      color: Colors.black.withValues(alpha: 0.68),
+      elevation: 3,
+      shadowColor: Colors.black.withValues(alpha: 0.25),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(100),
+        side: BorderSide(
+          color: Colors.white.withValues(alpha: 0.18),
+        ),
+      ),
       child: InkWell(
         onTap: _toggleLiveAutoDetect,
         borderRadius: BorderRadius.circular(100),
@@ -1006,7 +1046,7 @@ class _DishRecognitionScanScreenState
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Live Camera Preview dalam frame proporsional UI atau Fallback Aman
+        // Live Camera Preview full-frame proporsional UI atau Fallback Aman
         Positioned.fill(
           child: _buildCameraFeedSurface(
             isMobile: isMobile,
@@ -1015,13 +1055,37 @@ class _DishRecognitionScanScreenState
           ),
         ),
 
-        // Tombol "Ambil Gambar" di Bawah Tengah Area Kamera
+        // Scrim tipis di bagian bawah agar tombol tetap kontras di atas frame kamera
+        if (!_hasBlockingModal &&
+            _cameraState.status == DishCameraStatus.ready)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: isShort ? 74 : 92,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.42),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        // Tombol "Ambil Gambar" ditimpa di Bawah Tengah di atas Frame Kamera
         if (!_hasBlockingModal &&
             _cameraState.status != DishCameraStatus.permissionDenied)
           Positioned(
             left: 16,
             right: 16,
-            bottom: isShort ? 10 : 14,
+            bottom: isShort ? 12 : 18,
             child: Center(
               child: _buildCaptureButton(
                 isShort: isShort,
@@ -1074,99 +1138,73 @@ class _DishRecognitionScanScreenState
         controller.value.isInitialized) {
       return LayoutBuilder(
         builder: (context, constraints) {
-          final horizontalMargin = isShort ? 14.0 : (isMobile ? 14.0 : 26.0);
-          final topClearance = isShort ? 42.0 : 54.0;
-          final bottomClearance = isShort ? 50.0 : 62.0;
-          final maxW = (constraints.maxWidth - horizontalMargin * 2)
-              .clamp(120.0, constraints.maxWidth);
-          final maxH = (constraints.maxHeight - topClearance - bottomClearance)
-              .clamp(90.0, constraints.maxHeight);
+          final maxW = constraints.maxWidth.clamp(120.0, 4000.0);
+          final maxH = constraints.maxHeight.clamp(90.0, 4000.0);
 
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              horizontalMargin,
-              topClearance,
-              horizontalMargin,
-              bottomClearance,
-            ),
-            child: Center(
-              child: ValueListenableBuilder<CameraValue>(
-                valueListenable: controller,
-                builder: (context, value, _) {
-                  final previewAspect = _resolveCameraPreviewAspectRatio(
-                    context,
-                    value,
-                  );
-                  final geometry = DishCameraViewportGeometry.compute(
-                    maxWidth: maxW,
-                    maxHeight: maxH,
-                    previewAspectRatio: previewAspect,
-                  );
+          return ValueListenableBuilder<CameraValue>(
+            valueListenable: controller,
+            builder: (context, value, _) {
+              final previewAspect = _resolveCameraPreviewAspectRatio(
+                context,
+                value,
+              );
+              final geometry = DishCameraViewportGeometry.compute(
+                maxWidth: maxW,
+                maxHeight: maxH,
+                previewAspectRatio: previewAspect,
+              );
 
-                  return Container(
-                    key: const ValueKey('live-camera-viewport-frame'),
-                    width: geometry.frameSize.width,
-                    height: geometry.frameSize.height,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF2B2D30),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.45),
-                        width: 1.5,
+              return SizedBox(
+                key: const ValueKey('live-camera-viewport-frame'),
+                width: geometry.frameSize.width,
+                height: geometry.frameSize.height,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ClipRect(
+                      child: OverflowBox(
+                        alignment: Alignment.center,
+                        minWidth: geometry.renderSize.width,
+                        maxWidth: geometry.renderSize.width,
+                        minHeight: geometry.renderSize.height,
+                        maxHeight: geometry.renderSize.height,
+                        child: SizedBox(
+                          key: const ValueKey('live-camera-render-surface'),
+                          width: geometry.renderSize.width,
+                          height: geometry.renderSize.height,
+                          child: CameraPreview(controller),
+                        ),
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.25),
-                          blurRadius: 14,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ClipRect(
-                          child: OverflowBox(
-                            alignment: Alignment.center,
-                            minWidth: geometry.renderSize.width,
-                            maxWidth: geometry.renderSize.width,
-                            minHeight: geometry.renderSize.height,
-                            maxHeight: geometry.renderSize.height,
-                            child: SizedBox(
-                              key: const ValueKey('live-camera-render-surface'),
-                              width: geometry.renderSize.width,
-                              height: geometry.renderSize.height,
-                              child: CameraPreview(controller),
+                    if (showViewfinder)
+                      IgnorePointer(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            isShort ? 18 : 26,
+                            isShort ? 52 : 64,
+                            isShort ? 18 : 26,
+                            isShort ? 60 : 74,
+                          ),
+                          child: CustomPaint(
+                            painter: _ViewfinderCornerPainter(
+                              color: Colors.white.withValues(alpha: 0.78),
                             ),
                           ),
                         ),
-                        if (showViewfinder)
-                          IgnorePointer(
-                            child: Padding(
-                              padding: EdgeInsets.all(isShort ? 12 : 18),
-                              child: CustomPaint(
-                                painter: _ViewfinderCornerPainter(
-                                  color: Colors.white.withValues(alpha: 0.72),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (!_hasBlockingModal)
-                          for (final box in _liveBoxes)
-                            _buildBoundingBoxOverlay(
-                              box: box,
-                              canvasWidth: geometry.frameSize.width,
-                              canvasHeight: geometry.frameSize.height,
-                              sourceRenderSize: geometry.renderSize,
-                              isCompact: isShort || isMobile,
-                            ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
+                      ),
+                    if (!_hasBlockingModal)
+                      for (final box in _liveBoxes)
+                        _buildBoundingBoxOverlay(
+                          box: box,
+                          canvasWidth: geometry.frameSize.width,
+                          canvasHeight: geometry.frameSize.height,
+                          sourceRenderSize: geometry.renderSize,
+                          isCompact: isShort || isMobile,
+                        ),
+                  ],
+                ),
+              );
+            },
           );
         },
       );
@@ -1343,98 +1381,86 @@ class _DishRecognitionScanScreenState
   }) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final topClearance = isShort ? 42.0 : 56.0;
-        final bottomClearance = isShort ? 32.0 : 44.0;
-        final horizontalMargin = isShort ? 14.0 : (isMobile ? 16.0 : 28.0);
-
-        var boxWidth = (constraints.maxWidth - horizontalMargin * 2)
-            .clamp(160.0, 560.0);
-        var boxHeight =
-            (constraints.maxHeight - topClearance - bottomClearance)
-                .clamp(100.0, 410.0);
-
-        if (boxWidth / boxHeight > 1.55) {
-          boxWidth = boxHeight * 1.48;
-        } else if (boxHeight / boxWidth > 1.05) {
-          boxHeight = boxWidth * 0.85;
+        final boxWidth = constraints.maxWidth.clamp(120.0, 4000.0);
+        final boxHeight = constraints.maxHeight.clamp(90.0, 4000.0);
+        final controller = _cameraState.controller;
+        Size? sourceRenderSize;
+        if (controller != null && controller.value.isInitialized) {
+          final previewAspect = _resolveCameraPreviewAspectRatio(
+            context,
+            controller.value,
+          );
+          sourceRenderSize = DishCameraViewportGeometry.compute(
+            maxWidth: boxWidth,
+            maxHeight: boxHeight,
+            previewAspectRatio: previewAspect,
+          ).renderSize;
         }
 
-        return Padding(
-          padding: EdgeInsets.only(
-            top: topClearance,
-            bottom: bottomClearance,
-            left: horizontalMargin,
-            right: horizontalMargin,
-          ),
-          child: Center(
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.center,
-              children: [
-                // Foto Hasil Tangkapan + Overlay Bounding Boxes Menu Paket / Satuan
-                SizedBox(
-                  width: boxWidth,
-                  height: boxHeight,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF3F4F6),
-                      borderRadius: BorderRadius.circular(6),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.25),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        _buildCapturedPhotoBackground(
-                          boxWidth: boxWidth,
-                          boxHeight: boxHeight,
-                        ),
-                        if (_annotatedImageUrl == null ||
-                            _annotatedImageUrl!.isEmpty ||
-                            _annotatedLoadFailed)
-                          for (final box in _currentBoxes)
-                            _buildBoundingBoxOverlay(
-                              box: box,
-                              canvasWidth: boxWidth,
-                              canvasHeight: boxHeight,
-                              isCompact: isShort || isMobile,
-                            ),
-                      ],
-                    ),
-                  ),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            // Foto Hasil Tangkapan full-frame + Overlay Bounding Boxes Menu Paket / Satuan
+            _buildCapturedPhotoBackground(
+              boxWidth: boxWidth,
+              boxHeight: boxHeight,
+              isShort: isShort,
+            ),
+            if (_annotatedImageUrl == null ||
+                _annotatedImageUrl!.isEmpty ||
+                _annotatedLoadFailed)
+              for (final box in _currentBoxes)
+                _buildBoundingBoxOverlay(
+                  box: box,
+                  canvasWidth: boxWidth,
+                  canvasHeight: boxHeight,
+                  sourceRenderSize: sourceRenderSize,
+                  isCompact: isShort || isMobile,
                 ),
 
-                // Dua Tombol Aksi di Tepi Bawah Frame ("Ambil Gambar" & "Gambar Berikutnya ->")
-                if (!_hasBlockingModal)
-                  Positioned(
-                    bottom: isShort ? -18 : -22,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: constraints.maxWidth - 16,
-                      ),
-                      child: Wrap(
-                        spacing: isShort ? 8 : 12,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.center,
-                        children: [
-                          _buildCaptureButton(
-                            isShort: isShort || isMobile,
-                            isBusy: _isCapturing,
-                          ),
-                          _buildNextCaptureButton(isShort: isShort || isMobile),
+            // Scrim bawah halus & dua tombol aksi ditimpa di atas frame hasil foto
+            if (!_hasBlockingModal) ...[
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: isShort ? 74 : 92,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [
+                          Colors.black.withValues(alpha: 0.42),
+                          Colors.transparent,
                         ],
                       ),
                     ),
                   ),
-              ],
-            ),
-          ),
+                ),
+              ),
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: isShort ? 12 : 18,
+                child: Center(
+                  child: Wrap(
+                    spacing: isShort ? 8 : 12,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      _buildCaptureButton(
+                        isShort: isShort || isMobile,
+                        isBusy: _isCapturing,
+                      ),
+                      _buildNextCaptureButton(isShort: isShort || isMobile),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
         );
       },
     );
@@ -1443,6 +1469,7 @@ class _DishRecognitionScanScreenState
   Widget _buildCapturedPhotoBackground({
     required double boxWidth,
     required double boxHeight,
+    required bool isShort,
   }) {
     final annotatedUrl = _annotatedImageUrl;
     if (annotatedUrl != null &&
@@ -1458,7 +1485,10 @@ class _DishRecognitionScanScreenState
             return Stack(
               fit: StackFit.expand,
               children: [
-                _buildLocalOrFallbackPhoto(boxHeight: boxHeight),
+                _buildLocalOrFallbackPhoto(
+                  boxHeight: boxHeight,
+                  isShort: isShort,
+                ),
                 const Center(
                   child: CircularProgressIndicator(
                     color: Colors.white,
@@ -1476,15 +1506,24 @@ class _DishRecognitionScanScreenState
                 }
               });
             }
-            return _buildLocalOrFallbackPhoto(boxHeight: boxHeight);
+            return _buildLocalOrFallbackPhoto(
+              boxHeight: boxHeight,
+              isShort: isShort,
+            );
           },
         ),
       );
     }
-    return _buildLocalOrFallbackPhoto(boxHeight: boxHeight);
+    return _buildLocalOrFallbackPhoto(
+      boxHeight: boxHeight,
+      isShort: isShort,
+    );
   }
 
-  Widget _buildLocalOrFallbackPhoto({required double boxHeight}) {
+  Widget _buildLocalOrFallbackPhoto({
+    required double boxHeight,
+    required bool isShort,
+  }) {
     final path = _capturedImagePath;
     if (path != null && path.isNotEmpty) {
       return Image.file(
@@ -1492,25 +1531,39 @@ class _DishRecognitionScanScreenState
         fit: BoxFit.cover,
         errorBuilder: (context, error, stackTrace) => _buildTrayFallbackCanvas(
           boxHeight: boxHeight,
+          isShort: isShort,
         ),
       );
     }
-    return _buildTrayFallbackCanvas(boxHeight: boxHeight);
+    return _buildTrayFallbackCanvas(boxHeight: boxHeight, isShort: isShort);
   }
 
-  Widget _buildTrayFallbackCanvas({required double boxHeight}) {
+  Widget _buildTrayFallbackCanvas({
+    required double boxHeight,
+    required bool isShort,
+  }) {
     return Container(
       color: const Color(0xFFF3F4F6),
-      padding: EdgeInsets.all(boxHeight * 0.06),
+      padding: EdgeInsets.fromLTRB(
+        isShort ? 16 : 24,
+        isShort ? 52 : 66,
+        isShort ? 16 : 24,
+        isShort ? 60 : 76,
+      ),
       child: Container(
         decoration: BoxDecoration(
           color: const Color(0xFFFAFAFA),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: const Color(0xFFD1D5DB), width: 1.4),
         ),
-        padding: EdgeInsets.all(boxHeight * 0.08),
+        padding: EdgeInsets.all(boxHeight * 0.05),
         child: Center(
-          child: _buildFallbackDishArtwork(maxSize: boxHeight * 0.68),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: _buildFallbackDishArtwork(
+              maxSize: math.min(boxHeight * 0.52, 220.0),
+            ),
+          ),
         ),
       ),
     );
@@ -2285,10 +2338,10 @@ class _DishRecognitionScanScreenState
   }
 }
 
-/// Menghitung dimensi bingkai UI [frameSize] dan ukuran render kamera asli
-/// [renderSize] agar pratinjau kamera selalu proporsional 1:1 (tanpa melar/
-/// menyempit ekstrem), menyatu rapi dengan frame UI, dan membatasi pemotongan
-/// tepi maksimal `maxCropFactor` pada layar dengan rasio berbeda.
+/// Menghitung dimensi bingkai UI [frameSize] (full-frame secara default) dan
+/// ukuran render kamera asli [renderSize] agar pratinjau kamera selalu
+/// proporsional 1:1 (tanpa melar/menyempit) dan mengisi seluruh ruang panggung
+/// secara simetris.
 class DishCameraViewportGeometry {
   final Size frameSize;
   final Size renderSize;
@@ -2302,28 +2355,37 @@ class DishCameraViewportGeometry {
     required double maxWidth,
     required double maxHeight,
     required double previewAspectRatio,
-    double maxCropFactor = 1.28,
+    double maxCropFactor = double.infinity,
   }) {
     final safeMaxW = maxWidth.clamp(120.0, 4000.0);
     final safeMaxH = maxHeight.clamp(90.0, 4000.0);
     final aspect = previewAspectRatio > 0.1 ? previewAspectRatio : (4 / 3);
 
-    late final double containW;
-    late final double containH;
-    if (safeMaxW / safeMaxH > aspect) {
-      containH = safeMaxH;
-      containW = containH * aspect;
+    final double frameW;
+    final double frameH;
+    if (!maxCropFactor.isFinite || maxCropFactor <= 0) {
+      frameW = safeMaxW;
+      frameH = safeMaxH;
     } else {
-      containW = safeMaxW;
-      containH = containW / aspect;
-    }
+      late final double containW;
+      late final double containH;
+      if (safeMaxW / safeMaxH > aspect) {
+        containH = safeMaxH;
+        containW = containH * aspect;
+      } else {
+        containW = safeMaxW;
+        containH = containW / aspect;
+      }
 
-    var frameW = containW;
-    var frameH = containH;
-    if (containW < safeMaxW) {
-      frameW = math.min(safeMaxW, containW * maxCropFactor);
-    } else if (containH < safeMaxH * 0.85 && containH < containW * 1.15) {
-      frameH = math.min(safeMaxH, containH * maxCropFactor);
+      var clampedW = containW;
+      var clampedH = containH;
+      if (containW < safeMaxW) {
+        clampedW = math.min(safeMaxW, containW * maxCropFactor);
+      } else if (containH < safeMaxH * 0.85 && containH < containW * 1.15) {
+        clampedH = math.min(safeMaxH, containH * maxCropFactor);
+      }
+      frameW = clampedW;
+      frameH = clampedH;
     }
 
     final double renderW;
