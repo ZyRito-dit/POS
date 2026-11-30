@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,17 +33,85 @@ class _UnavailableCameraDriver implements DishCameraDriver {
   }
 }
 
+class _FakePlane implements Plane {
+  @override
+  final Uint8List bytes;
+  @override
+  final int? bytesPerPixel;
+  @override
+  final int bytesPerRow;
+  @override
+  final int? height;
+  @override
+  final int? width;
+
+  const _FakePlane({
+    required this.bytes,
+    required this.bytesPerRow,
+    this.bytesPerPixel,
+    this.height,
+    this.width,
+  });
+}
+
+class _FakeImageFormat implements ImageFormat {
+  const _FakeImageFormat();
+
+  @override
+  ImageFormatGroup get group => ImageFormatGroup.bgra8888;
+  @override
+  dynamic get raw => 0;
+}
+
+class _FakeCameraImage implements CameraImage {
+  @override
+  final ImageFormat format;
+  @override
+  final int width;
+  @override
+  final int height;
+  @override
+  final List<Plane> planes;
+  @override
+  double? get lensAperture => null;
+  @override
+  int? get sensorExposureTime => null;
+  @override
+  double? get sensorSensitivity => null;
+
+  _FakeCameraImage({
+    required this.width,
+    required this.height,
+    required Uint8List bgraBytes,
+  })  : format = const _FakeImageFormat(),
+        planes = List.unmodifiable([
+          _FakePlane(
+            bytes: bgraBytes,
+            bytesPerRow: width * 4,
+            bytesPerPixel: 4,
+            width: width,
+            height: height,
+          ),
+        ]);
+}
+
 class _FakeCameraController extends CameraController {
   _FakeCameraController({
     required CameraDescription description,
     required DeviceOrientation initialOrientation,
     Size previewSize = const Size(1280, 720),
+    this.enableStreaming = false,
+    this.onControllerCreated,
   })  : _initialOrientation = initialOrientation,
         _simulatedPreviewSize = previewSize,
         super(description, ResolutionPreset.high, enableAudio: false);
 
   final DeviceOrientation _initialOrientation;
   final Size _simulatedPreviewSize;
+  final bool enableStreaming;
+  final void Function(_FakeCameraController controller)? onControllerCreated;
+  onLatestImageAvailable? _streamCallback;
+  bool streamStoppedOnCapture = false;
 
   @override
   Future<void> initialize() async {
@@ -50,7 +120,75 @@ class _FakeCameraController extends CameraController {
       previewSize: _simulatedPreviewSize,
       deviceOrientation: _initialOrientation,
     );
+    onControllerCreated?.call(this);
   }
+
+  @override
+  bool supportsImageStreaming() => enableStreaming;
+
+  @override
+  Future<void> startImageStream(onLatestImageAvailable onAvailable) async {
+    _streamCallback = onAvailable;
+    value = value.copyWith(isStreamingImages: true);
+  }
+
+  @override
+  Future<void> stopImageStream() async {
+    _streamCallback = null;
+    if (value.isStreamingImages) {
+      streamStoppedOnCapture = true;
+    }
+    value = value.copyWith(isStreamingImages: false);
+  }
+
+  void emitSyntheticFrame({
+    int width = 24,
+    int height = 18,
+    int patternVariant = 0,
+  }) {
+    final cb = _streamCallback;
+    if (cb == null) return;
+    final bytes = Uint8List(width * height * 4);
+    for (var y = 0; y < height; y++) {
+      for (var x = 0; x < width; x++) {
+        var luma = 60;
+        final inLeftDish = x >= 5 && x < 10 && y >= 5 && y < 13;
+        final inRightDish = x >= 14 && x < 19 && y >= 5 && y < 13;
+        final inCenterDish = x >= 8 && x < 16 && y >= 5 && y < 13;
+        final inTopCenterDish = x >= 9 && x < 15 && y >= 3 && y < 8;
+
+        switch (patternVariant) {
+          case 1:
+            if (inLeftDish) luma = 220;
+            break;
+          case 2:
+            if (inLeftDish) luma = 220;
+            if (inRightDish) luma = 230;
+            break;
+          case 3:
+            if (inCenterDish) luma = 225;
+            break;
+          case 4:
+            if (inLeftDish) luma = 220;
+            if (inRightDish) luma = 230;
+            if (inTopCenterDish) luma = 240;
+            break;
+          case 0:
+          default:
+            break;
+        }
+        final offset = (y * width + x) * 4;
+        bytes[offset] = luma;
+        bytes[offset + 1] = luma;
+        bytes[offset + 2] = luma;
+        bytes[offset + 3] = 255;
+      }
+    }
+    cb(_FakeCameraImage(width: width, height: height, bgraBytes: bytes));
+  }
+
+  @override
+  Future<XFile> takePicture() async => XFile('stub_captured_tray.jpg');
 
   @override
   Widget buildPreview() => const ColoredBox(color: Color(0xFF1F2937));
@@ -59,10 +197,14 @@ class _FakeCameraController extends CameraController {
 class _ReadyCameraDriver implements DishCameraDriver {
   final DeviceOrientation deviceOrientation;
   final Size previewSize;
+  final bool enableStreaming;
+  final void Function(_FakeCameraController controller)? onControllerCreated;
 
   const _ReadyCameraDriver({
     this.deviceOrientation = DeviceOrientation.portraitUp,
     this.previewSize = const Size(1280, 720),
+    this.enableStreaming = false,
+    this.onControllerCreated,
   });
 
   static const _description = CameraDescription(
@@ -80,6 +222,8 @@ class _ReadyCameraDriver implements DishCameraDriver {
       description: description,
       initialOrientation: deviceOrientation,
       previewSize: previewSize,
+      enableStreaming: enableStreaming,
+      onControllerCreated: onControllerCreated,
     );
   }
 }
@@ -650,10 +794,13 @@ void main() {
         expect(find.text('Kari Ayam Manis'), findsNWidgets(2));
         expect(find.text('Rp 109.000'), findsOneWidget);
 
-        // Proses Pembayaran transfers items into cartProvider and opens PaymentScreen
+        // Proses Pembayaran transfers items into cartProvider and opens QRIS directly (no Cash)
         await tester.tap(find.text('Proses Pembayaran'));
         await tester.pumpAndSettle();
-        expect(find.byType(PaymentScreen), findsOneWidget);
+        expect(find.byType(QrisPaymentScreen), findsOneWidget);
+        expect(find.byType(CashPaymentScreen), findsNothing);
+        // Preferensi Tunai/QRIS pada halaman Home tetap tidak berubah
+        expect(container.read(selectedPaymentMethodProvider), PaymentMethod.cash);
         expect(container.read(cartProvider).length, 4);
         expect(container.read(cartTotalAmountProvider), 109000);
       },
@@ -1129,14 +1276,876 @@ void main() {
         await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Nasi Putih (x2)'), findsOneWidget);
+        expect(find.text('Nasi Putih (x2)'), findsNWidgets(2));
+        expect(find.text('Rp 10.000'), findsOneWidget);
         expect(find.text('Rp 20.000'), findsNWidgets(2));
 
         await tester.tap(find.text('Proses Pembayaran'));
         await tester.pumpAndSettle();
-        expect(find.byType(PaymentScreen), findsOneWidget);
+        expect(find.byType(QrisPaymentScreen), findsOneWidget);
+        expect(find.byType(CashPaymentScreen), findsNothing);
         expect(container.read(cartProvider).single.qty, 2);
         expect(container.read(cartTotalAmountProvider), 20000);
+      },
+    );
+
+    testWidgets(
+      'Real-time camera stream detects food automatically with Live Bounding Boxes while Ambil Gambar still commits cleanly',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+        final recognizerCalls = <(DishRecognitionCategory, Uint8List?, String?)>[];
+
+        final container = ProviderContainer(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
+            dishLiveScanCooldownProvider.overrideWithValue(
+              const Duration(milliseconds: 50),
+            ),
+            dishCameraDriverProvider.overrideWithValue(
+              _ReadyCameraDriver(
+                deviceOrientation: DeviceOrientation.landscapeLeft,
+                enableStreaming: true,
+                onControllerCreated: (ctrl) => activeController = ctrl,
+              ),
+            ),
+            dishRecognizerProvider.overrideWithValue(
+              ({
+                required category,
+                required catalogProducts,
+                required captureSequence,
+                imagePath,
+                imageBytes,
+                threshold,
+              }) async {
+                recognizerCalls.add((category, imageBytes, imagePath));
+                const rice = PosProduct(
+                  id: 9201,
+                  sku: 'DR-STN-001',
+                  name: 'Nasi Putih',
+                  basePrice: 10000,
+                  categoryId: 0,
+                  categoryName: 'Makanan',
+                  stock: 99,
+                  description: 'Real-time scan',
+                  packagingInfo: 'Menu Satuan',
+                  imageUrl: '',
+                );
+                const side = PosProduct(
+                  id: 9202,
+                  sku: 'DR-STN-002',
+                  name: 'Semur Daging Sapi',
+                  basePrice: 48000,
+                  categoryId: 0,
+                  categoryName: 'Makanan',
+                  stock: 99,
+                  description: 'Real-time scan',
+                  packagingInfo: 'Menu Satuan',
+                  imageUrl: '',
+                );
+                const lines = [
+                  DishOrderLine(
+                    product: rice,
+                    qty: 1,
+                    fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+                  ),
+                  DishOrderLine(
+                    product: side,
+                    qty: 1,
+                    fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+                  ),
+                ];
+                return (
+                  DishRecognitionResult(
+                    isRecognized: true,
+                    items: lines,
+                    boxes: DishDetectedBox.buildDisplayBoxes(
+                      lines: lines,
+                      category: category,
+                    ),
+                    totalItems: 2,
+                    grandTotal: 58000,
+                  ),
+                  null,
+                );
+              },
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(activeController, isNotNull);
+        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(find.byKey(const ValueKey('live-ai-status-pill')), findsOneWidget);
+        expect(find.text('Live AI Siaga'), findsOneWidget);
+
+        // Emit a real-time camera stream frame without tapping "Ambil Gambar"
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        });
+        await tester.pumpAndSettle();
+
+        expect(recognizerCalls.length, 1);
+        expect(recognizerCalls.first.$1, DishRecognitionCategory.satuan);
+        expect(recognizerCalls.first.$2, isNotNull);
+        expect(find.text('Live AI • 2 Terdeteksi'), findsOneWidget);
+        // Live Bounding Box + Detail Pesanan render both detected items in real time
+        expect(find.text('Nasi Putih'), findsNWidgets(2));
+        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Stationary identical scene after cooldown does not retrigger API calls (Pattern 2)
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        });
+        await tester.pumpAndSettle();
+        expect(recognizerCalls.length, 1);
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Toggle pause Live AI cleanly
+        await tester.tap(find.byKey(const ValueKey('live-ai-status-pill')));
+        await tester.pumpAndSettle();
+        expect(find.text('Live AI Dijeda'), findsOneWidget);
+        expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
+
+        // Manual "Ambil Gambar" still works: stops stream, captures photo, locks items
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(recognizerCalls.length, 2);
+        expect(recognizerCalls.last.$3, 'stub_captured_tray.jpg');
+        expect(find.text('Gambar Berikutnya'), findsOneWidget);
+        expect(find.text('Rp 58.000'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Real-time stream auto-dismisses Menu tidak terdeteksi modal and clears detection automatically when tray is lifted or swapped',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+        var nextResult = const DishRecognitionResult.unrecognized(
+          unrecognizedCount: 1,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
+              dishLiveScanCooldownProvider.overrideWithValue(
+                const Duration(milliseconds: 10),
+              ),
+              dishCameraDriverProvider.overrideWithValue(
+                _ReadyCameraDriver(
+                  deviceOrientation: DeviceOrientation.landscapeLeft,
+                  enableStreaming: true,
+                  onControllerCreated: (ctrl) => activeController = ctrl,
+                ),
+              ),
+              dishRecognizerProvider.overrideWithValue(
+                ({
+                  required category,
+                  required catalogProducts,
+                  required captureSequence,
+                  imagePath,
+                  imageBytes,
+                  threshold,
+                }) async =>
+                    (nextResult, null),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.paket,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(activeController!.value.isStreamingImages, isTrue);
+
+        // 1. Unknown dish placed under camera -> popup appears while stream keeps watching
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 3);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(find.text('Menu tidak terdeteksi'), findsOneWidget);
+        expect(find.text('Pilih ulang kategori'), findsOneWidget);
+        expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
+
+        // 2. Tray lifted -> items: [], unrecognizedCount: 0 -> popup auto-dismisses!
+        nextResult = const DishRecognitionResult.unrecognized(
+          unrecognizedCount: 0,
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          activeController!.emitSyntheticFrame(patternVariant: 0);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.text('Menu tidak terdeteksi'), findsNothing);
+        expect(find.text('Ambil Gambar'), findsOneWidget);
+
+        // 3. Valid dish placed -> auto-detected with Live Bounding Box & Detail Pesanan
+        const validProduct = PosProduct(
+          id: 9101,
+          sku: 'DR-PKT-001',
+          name: 'Nasi Semur Daging Sapi',
+          basePrice: 48000,
+          categoryId: 0,
+          categoryName: 'Menu Paket',
+          stock: 20,
+          description: 'Paket lengkap',
+          packagingInfo: 'Piring',
+          imageUrl: '',
+        );
+        const validLines = [
+          DishOrderLine(
+            product: validProduct,
+            qty: 1,
+            fallbackAsset: 'assets/images/dish_menu_paket.png',
+          ),
+        ];
+        nextResult = DishRecognitionResult(
+          isRecognized: true,
+          items: validLines,
+          boxes: DishDetectedBox.buildDisplayBoxes(
+            lines: validLines,
+            category: DishRecognitionCategory.paket,
+          ),
+          totalItems: 1,
+          grandTotal: 48000,
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.text('Nasi Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Rp 48.000'), findsNWidgets(3));
+
+        // 4. Valid tray lifted -> detection & live boxes clear automatically!
+        nextResult = const DishRecognitionResult.unrecognized(
+          unrecognizedCount: 0,
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          activeController!.emitSyntheticFrame(patternVariant: 0);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.text('Nasi Semur Daging Sapi'), findsNothing);
+        expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
+        expect(find.text('Menu tidak terdeteksi'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Adding extra dishes in live camera view without lifting existing dish updates items, bounding boxes, Total, and payment amount automatically',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+        var recognizerCallCount = 0;
+        const rice = PosProduct(
+          id: 9201,
+          sku: 'DR-STN-001',
+          name: 'Nasi Putih',
+          basePrice: 10000,
+          categoryId: 0,
+          categoryName: 'Menu Satuan',
+          stock: 99,
+          description: 'Nasi putih',
+          packagingInfo: 'Piring',
+          imageUrl: '',
+        );
+        const beef = PosProduct(
+          id: 9202,
+          sku: 'DR-STN-002',
+          name: 'Semur Daging Sapi',
+          basePrice: 48000,
+          categoryId: 0,
+          categoryName: 'Menu Satuan',
+          stock: 99,
+          description: 'Semur sapi',
+          packagingInfo: 'Mangkuk',
+          imageUrl: '',
+        );
+
+        var nextResult = DishRecognitionResult(
+          isRecognized: true,
+          items: const [
+            DishOrderLine(
+              product: rice,
+              qty: 1,
+              fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+            ),
+          ],
+          boxes: DishDetectedBox.buildDisplayBoxes(
+            lines: const [
+              DishOrderLine(
+                product: rice,
+                qty: 1,
+                fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+              ),
+            ],
+            category: DishRecognitionCategory.satuan,
+          ),
+          totalItems: 1,
+          grandTotal: 10000,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
+            dishLiveScanCooldownProvider.overrideWithValue(
+              const Duration(milliseconds: 10),
+            ),
+            dishCameraDriverProvider.overrideWithValue(
+              _ReadyCameraDriver(
+                deviceOrientation: DeviceOrientation.landscapeLeft,
+                enableStreaming: true,
+                onControllerCreated: (ctrl) => activeController = ctrl,
+              ),
+            ),
+            dishRecognizerProvider.overrideWithValue(
+              ({
+                required category,
+                required catalogProducts,
+                required captureSequence,
+                imagePath,
+                imageBytes,
+                threshold,
+              }) async {
+                recognizerCallCount++;
+                return (nextResult, null);
+              },
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Step 1: 1 dish placed -> Rp 10.000
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+        expect(recognizerCallCount, 1);
+        expect(find.text('Nasi Putih'), findsNWidgets(2));
+        expect(find.text('Rp 10.000'), findsNWidgets(3));
+
+        // Stationary identical scene after cooldown does not fire redundant requests (Pattern 2)
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+        });
+        await tester.pumpAndSettle();
+        expect(recognizerCallCount, 1);
+
+        // Step 2: Second dish added directly onto same tray without lifting first -> Rp 58.000
+        const twoLines = [
+          DishOrderLine(
+            product: rice,
+            qty: 1,
+            fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+          ),
+          DishOrderLine(
+            product: beef,
+            qty: 1,
+            fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+          ),
+        ];
+        nextResult = DishRecognitionResult(
+          isRecognized: true,
+          items: twoLines,
+          boxes: DishDetectedBox.buildDisplayBoxes(
+            lines: twoLines,
+            category: DishRecognitionCategory.satuan,
+          ),
+          totalItems: 2,
+          grandTotal: 58000,
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          activeController!.emitSyntheticFrame(patternVariant: 2);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        expect(recognizerCallCount, 2);
+        expect(find.text('Nasi Putih'), findsNWidgets(2));
+        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Step 3: Extra Rice added onto tray (total 2 Nasi + 1 Semur = Rp 68.000)
+        const threeQtyLines = [
+          DishOrderLine(
+            product: rice,
+            qty: 2,
+            fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+          ),
+          DishOrderLine(
+            product: beef,
+            qty: 1,
+            fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+          ),
+        ];
+        nextResult = DishRecognitionResult(
+          isRecognized: true,
+          items: threeQtyLines,
+          boxes: DishDetectedBox.buildDisplayBoxes(
+            lines: threeQtyLines,
+            category: DishRecognitionCategory.satuan,
+          ),
+          totalItems: 3,
+          grandTotal: 68000,
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          activeController!.emitSyntheticFrame(patternVariant: 4);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        expect(recognizerCallCount, 3);
+
+        expect(find.text('Nasi Putih (x2)'), findsNWidgets(2));
+        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Rp 68.000'), findsOneWidget);
+
+        // Step 4: Proceed directly to QRIS PaymentScreen with updated live total (no Cash)
+        await tester.tap(find.text('Proses Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.byType(QrisPaymentScreen), findsOneWidget);
+        expect(find.byType(CashPaymentScreen), findsNothing);
+        expect(find.text('Kato POS System'), findsOneWidget);
+        expect(find.text('Total Tagihan'), findsOneWidget);
+        expect(find.text('Rp 68.000'), findsOneWidget);
+        expect(find.text('Batalkan Pembayaran'), findsOneWidget);
+        expect(container.read(cartTotalAmountProvider), 68000);
+
+        // Cancel on QRIS shows Buat Ulang QR & Kembali without Ganti ke Tunai
+        await tester.tap(find.text('Batalkan Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.text('Buat Ulang QR'), findsOneWidget);
+        expect(find.text('Kembali'), findsOneWidget);
+        expect(find.text('Ganti ke Tunai'), findsNothing);
+
+        // Step 5: Navigating back via Kembali resumes live detection stream automatically
+        await tester.tap(find.text('Kembali'));
+        await tester.pumpAndSettle();
+        expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
+        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Switching Menu Satuan <-> Menu Paket discards stale in-flight responses, unlocks scan, and clamps edge bounding boxes within viewport',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+        final slowSatuanCompleter =
+            Completer<(DishRecognitionResult?, AppFailure?)>();
+        final requestedCategories = <DishRecognitionCategory>[];
+
+        final container = ProviderContainer(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
+            dishLiveScanCooldownProvider.overrideWithValue(Duration.zero),
+            dishCameraDriverProvider.overrideWithValue(
+              _ReadyCameraDriver(
+                deviceOrientation: DeviceOrientation.landscapeLeft,
+                enableStreaming: true,
+                onControllerCreated: (ctrl) => activeController = ctrl,
+              ),
+            ),
+            dishRecognizerProvider.overrideWithValue(
+              ({
+                required category,
+                required catalogProducts,
+                required captureSequence,
+                imagePath,
+                imageBytes,
+                threshold,
+              }) async {
+                requestedCategories.add(category);
+                if (category == DishRecognitionCategory.satuan) {
+                  return slowSatuanCompleter.future;
+                }
+                const paketProduct = PosProduct(
+                  id: 777,
+                  sku: 'PKT-AYM-01',
+                  name: 'Paket Ayam Bakar',
+                  basePrice: 38000,
+                  categoryId: 3,
+                  categoryName: 'Menu Paket',
+                  stock: 50,
+                  description: 'Paket lengkap',
+                  packagingInfo: 'Piring',
+                  imageUrl: '',
+                );
+                return (
+                  const DishRecognitionResult(
+                    isRecognized: true,
+                    items: [
+                      DishOrderLine(
+                        product: paketProduct,
+                        qty: 1,
+                        fallbackAsset: 'assets/images/dish_menu_paket.png',
+                      ),
+                    ],
+                    boxes: [
+                      DishDetectedBox(
+                        label: 'Paket Ayam Bakar',
+                        price: 38000,
+                        normalizedRect: Rect.fromLTRB(0.88, 0.85, 0.99, 0.99),
+                        product: paketProduct,
+                        fallbackAsset: 'assets/images/dish_menu_paket.png',
+                        qty: 1,
+                        isFromServerCoordinates: true,
+                      ),
+                    ],
+                    totalItems: 1,
+                    grandTotal: 38000,
+                  ),
+                  null,
+                );
+              },
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger slow Satuan scan while still in Menu Satuan mode
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 1);
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        });
+        await tester.pump();
+        expect(requestedCategories, [DishRecognitionCategory.satuan]);
+
+        // Switch immediately to Menu Paket while Satuan request is still pending
+        await tester.tap(find.text('Menu Satuan'));
+        await tester.pumpAndSettle();
+        expect(find.text('Menu Paket'), findsOneWidget);
+
+        // New Paket frame must scan immediately without stalling behind slow Satuan HTTP call
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 2);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+        expect(requestedCategories, [
+          DishRecognitionCategory.satuan,
+          DishRecognitionCategory.paket,
+        ]);
+
+        // Resolve the old stale Satuan HTTP call afterward -> must be discarded cleanly!
+        const staleProduct = PosProduct(
+          id: 999,
+          sku: 'STALE-01',
+          name: 'Nasi Putih Stale',
+          basePrice: 12000,
+          categoryId: 1,
+          categoryName: 'Menu Satuan',
+          stock: 10,
+          description: 'Stale',
+          packagingInfo: 'Piring',
+          imageUrl: '',
+        );
+        slowSatuanCompleter.complete((
+          const DishRecognitionResult(
+            isRecognized: true,
+            items: [
+              DishOrderLine(
+                product: staleProduct,
+                qty: 1,
+                fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+              ),
+            ],
+            totalItems: 1,
+            grandTotal: 12000,
+          ),
+          null,
+        ));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Nasi Putih Stale'), findsNothing);
+        expect(find.text('Paket Ayam Bakar'), findsNWidgets(2));
+        expect(find.text('Rp 38.000'), findsNWidgets(3));
+
+        // Edge bounding box must be clamped cleanly inside viewport bounds
+        final viewportRect = tester.getRect(
+          find.byKey(const ValueKey('live-camera-viewport-frame')),
+        );
+        final labelRect = tester.getRect(find.text('Paket Ayam Bakar').first);
+        expect(labelRect.right, lessThanOrEqualTo(viewportRect.right + 1.0));
+        expect(labelRect.bottom, lessThanOrEqualTo(viewportRect.bottom + 1.0));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Displays Stok Menu Habis popup, blocks QRIS payment until out-of-stock item is removed or replaced, and auto-dismisses when tray is lifted',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        _FakeCameraController? activeController;
+        const stockedRice = PosProduct(
+          id: 9201,
+          sku: 'DR-STN-001',
+          name: 'Nasi Putih',
+          basePrice: 10000,
+          categoryId: 0,
+          categoryName: 'Makanan',
+          stock: 10,
+          description: 'Tersedia',
+          packagingInfo: 'Piring',
+          imageUrl: '',
+        );
+        const outOfStockChicken = PosProduct(
+          id: 9205,
+          sku: 'DR-STN-005',
+          name: 'Ayam Bakar Madu',
+          basePrice: 25000,
+          categoryId: 0,
+          categoryName: 'Makanan',
+          stock: 0,
+          description: 'Habis',
+          packagingInfo: 'Piring',
+          imageUrl: '',
+        );
+
+        var nextResult = DishRecognitionResult(
+          isRecognized: true,
+          items: const [
+            DishOrderLine(
+              product: stockedRice,
+              qty: 1,
+              fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+            ),
+            DishOrderLine(
+              product: outOfStockChicken,
+              qty: 1,
+              fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+            ),
+          ],
+          boxes: DishDetectedBox.buildDisplayBoxes(
+            lines: const [
+              DishOrderLine(
+                product: stockedRice,
+                qty: 1,
+                fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+              ),
+              DishOrderLine(
+                product: outOfStockChicken,
+                qty: 1,
+                fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+              ),
+            ],
+            category: DishRecognitionCategory.satuan,
+          ),
+          totalItems: 2,
+          grandTotal: 35000,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+            dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
+            dishLiveScanCooldownProvider.overrideWithValue(Duration.zero),
+            dishCameraDriverProvider.overrideWithValue(
+              _ReadyCameraDriver(
+                deviceOrientation: DeviceOrientation.landscapeLeft,
+                enableStreaming: true,
+                onControllerCreated: (ctrl) => activeController = ctrl,
+              ),
+            ),
+            dishRecognizerProvider.overrideWithValue(
+              ({
+                required category,
+                required catalogProducts,
+                required captureSequence,
+                imagePath,
+                imageBytes,
+                threshold,
+              }) async =>
+                  (nextResult, null),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Live frame detects stocked Nasi Putih + out-of-stock Ayam Bakar Madu -> popup Stok Menu Habis appears
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 2);
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.text('Stok Menu Habis'), findsOneWidget);
+        expect(find.textContaining('Ayam Bakar Madu (stok habis)'), findsOneWidget);
+        expect(find.text('Stok Habis'), findsOneWidget);
+
+        // 2. Dismiss modal -> try Proses Pembayaran while out-of-stock item still exists -> blocked with popup!
+        await tester.tap(find.text('Tutup'));
+        await tester.pumpAndSettle();
+        expect(find.text('Stok Menu Habis'), findsNothing);
+
+        await tester.tap(find.text('Proses Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.byType(QrisPaymentScreen), findsNothing);
+        expect(find.text('Stok Menu Habis'), findsOneWidget);
+
+        // 3. Lifting tray in live mode auto-dismisses Stok Menu Habis popup
+        nextResult = const DishRecognitionResult.unrecognized(unrecognizedCount: 0);
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 0);
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('Stok Menu Habis'), findsNothing);
+
+        // 4. Re-detect mixed tray, close modal, remove out-of-stock item, then pay cleanly via QRIS
+        nextResult = DishRecognitionResult(
+          isRecognized: true,
+          items: const [
+            DishOrderLine(
+              product: stockedRice,
+              qty: 1,
+              fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+            ),
+            DishOrderLine(
+              product: outOfStockChicken,
+              qty: 1,
+              fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+            ),
+          ],
+          boxes: DishDetectedBox.buildDisplayBoxes(
+            lines: const [
+              DishOrderLine(
+                product: stockedRice,
+                qty: 1,
+                fallbackAsset: 'assets/images/dish_satuan_nasi.png',
+              ),
+              DishOrderLine(
+                product: outOfStockChicken,
+                qty: 1,
+                fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+              ),
+            ],
+            category: DishRecognitionCategory.satuan,
+          ),
+          totalItems: 2,
+          grandTotal: 35000,
+        );
+        await tester.runAsync(() async {
+          activeController!.emitSyntheticFrame(patternVariant: 2);
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('Stok Menu Habis'), findsOneWidget);
+
+        await tester.tap(find.text('Tutup'));
+        await tester.pumpAndSettle();
+
+        // Tap remove button (Hapus Item) on the second card (Ayam Bakar Madu)
+        await tester.tap(find.byTooltip('Hapus Item').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Stok Habis'), findsNothing);
+        expect(find.text('Rp 10.000'), findsNWidgets(3));
+
+        await tester.tap(find.text('Proses Pembayaran'));
+        await tester.pumpAndSettle();
+        expect(find.byType(QrisPaymentScreen), findsOneWidget);
+        expect(container.read(cartTotalAmountProvider), 10000);
+        expect(tester.takeException(), isNull);
       },
     );
   });

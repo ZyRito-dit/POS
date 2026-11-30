@@ -14,6 +14,8 @@ import 'package:pos_apps_umkm/presentation/screens/pos/widgets/qris_code_display
 class _FakeQrisErrorPosRepository implements PosRepository {
   final String errorMessage;
   bool cancelCalled = false;
+  int? cancelledSaleId;
+  int? lastCashReceived;
 
   _FakeQrisErrorPosRepository(this.errorMessage);
 
@@ -30,6 +32,7 @@ class _FakeQrisErrorPosRepository implements PosRepository {
     String receiptFormat = 'A',
     String? idempotencyKey,
   }) async {
+    lastCashReceived = cashReceived;
     final result = CheckoutResult(
       saleId: 99,
       transactionNo: 'TRX-TEST-01',
@@ -65,6 +68,7 @@ class _FakeQrisErrorPosRepository implements PosRepository {
     String? reason,
   }) async {
     cancelCalled = true;
+    cancelledSaleId = saleId;
     return (true, 'Cancelled', null);
   }
 
@@ -309,5 +313,207 @@ void main() {
       expect(find.text('Rp 1'), findsOneWidget);
       expect(find.text('Batalkan Pembayaran'), findsOneWidget);
     });
+
+    testWidgets(
+        'QRIS-only mode (allowCashSwitch: false) hides Ganti ke Tunai and shows Kembali when cancelled',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeRepo = _FakeQrisErrorPosRepository(longBackendError);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            posRepositoryProvider.overrideWithValue(fakeRepo),
+            cartProvider.overrideWith(() => _TestCartNotifier(sampleProduct)),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: QrisPaymentScreen(allowCashSwitch: false),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Batalkan Pembayaran'));
+      await tester.pumpAndSettle();
+
+      expect(fakeRepo.cancelCalled, isTrue);
+      expect(fakeRepo.cancelledSaleId, 99);
+      expect(fakeRepo.lastCashReceived, isNull);
+      expect(find.text('Buat Ulang QR'), findsOneWidget);
+      expect(find.text('Kembali'), findsOneWidget);
+      expect(find.text('Ganti ke Tunai'), findsNothing);
+      expect(find.textContaining('ganti ke tunai'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'QRIS cancellation records Cancelled in salesProvider (not Pending/Completed), while verified payment records Completed and opens Pembayaran Berhasil!',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 1. Cancelled QRIS flow
+      final cancelRepo = _FakeQrisErrorPosRepository(longBackendError);
+      final cancelContainer = ProviderContainer(
+        overrides: [
+          posRepositoryProvider.overrideWithValue(cancelRepo),
+          cartProvider.overrideWith(() => _TestCartNotifier(sampleProduct)),
+        ],
+      );
+      addTearDown(cancelContainer.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: cancelContainer,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: QrisPaymentScreen(allowCashSwitch: false),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // While awaiting payment -> PENDING in salesProvider
+      final pendingSale = cancelContainer
+          .read(salesProvider)
+          .firstWhere((s) => s.id == 99);
+      expect(pendingSale.status, TransactionStatus.pending);
+
+      // Cancel payment -> CANCELLED in salesProvider + server cancelSale called
+      await tester.tap(find.text('Batalkan Pembayaran'));
+      await tester.pumpAndSettle();
+
+      final cancelledSale = cancelContainer
+          .read(salesProvider)
+          .firstWhere((s) => s.id == 99);
+      expect(cancelledSale.status, TransactionStatus.cancelled);
+      expect(cancelledSale.paymentMethod, PaymentMethod.qris);
+      expect(find.text('Pembayaran Berhasil!'), findsNothing);
+
+      // 2. Paid QRIS flow -> transitions cleanly to Completed & PaymentSuccessScreen
+      final paidRepo = _FakePaidQrisRepository();
+      final paidContainer = ProviderContainer(
+        overrides: [
+          posRepositoryProvider.overrideWithValue(paidRepo),
+          cartProvider.overrideWith(() => _TestCartNotifier(sampleProduct)),
+        ],
+      );
+      addTearDown(paidContainer.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: paidContainer,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: QrisPaymentScreen(
+                key: ValueKey('paid-qris'),
+                allowCashSwitch: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+
+      // Verify paid status via tapping QR code (_simulateOrVerify)
+      await tester.tap(find.byType(QrisCodeDisplay));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final completedSale = paidContainer
+          .read(salesProvider)
+          .firstWhere((s) => s.id == 100);
+      expect(completedSale.status, TransactionStatus.completed);
+      expect(find.text('Pembayaran Berhasil!'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
+}
+
+class _FakePaidQrisRepository extends _FakeQrisErrorPosRepository {
+  _FakePaidQrisRepository() : super('');
+
+  @override
+  Future<(CheckoutResult?, AppFailure?)> checkout({
+    int? saleId,
+    required int outletId,
+    required String paymentMethod,
+    int? cashReceived,
+    required List<CartItem> items,
+    String receiptFormat = 'A',
+    String? idempotencyKey,
+  }) async {
+    lastCashReceived = cashReceived;
+    return (
+      CheckoutResult(
+        saleId: 100,
+        transactionNo: 'TRX-PAID-100',
+        outletName: 'Kopi Kato',
+        cashierName: 'Kasir',
+        status: 'PENDING',
+        paymentStatus: 'UNPAID',
+        paymentMethod: 'QRIS',
+        totalAmount: 1,
+        paidAmount: 0,
+        changeAmount: 0,
+        discountAmount: 0,
+        taxAmount: 0,
+        subtotal: 1,
+        receiptFormat: 'A',
+        createdAt: DateTime.now(),
+        items: const [],
+      ),
+      null,
+    );
+  }
+
+  @override
+  Future<(QrisPaymentInfo?, AppFailure?)> initiateQris({
+    required int saleId,
+    String? idempotencyKey,
+  }) async {
+    return (
+      const QrisPaymentInfo(
+        paymentId: 500,
+        saleId: 100,
+        amount: 1,
+        status: 'PENDING',
+        qrPayload: '000201010212KATO_QRIS_TEST',
+      ),
+      null,
+    );
+  }
+
+  @override
+  Future<(QrisPaymentInfo?, AppFailure?)> checkPaymentStatus({
+    required int paymentId,
+  }) async {
+    return (
+      const QrisPaymentInfo(
+        paymentId: 500,
+        saleId: 100,
+        amount: 1,
+        status: 'PENDING',
+      ),
+      null,
+    );
+  }
+
+  @override
+  Future<(bool, String?, AppFailure?)> verifyPayment({
+    required int paymentId,
+  }) async =>
+      (true, 'PAID', null);
 }

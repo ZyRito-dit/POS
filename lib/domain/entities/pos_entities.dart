@@ -355,6 +355,17 @@ class CheckoutResult extends Equatable {
   });
 
   SaleRecord toSaleRecord({required PaymentMethod method}) {
+    final normalizedStatus = status.toUpperCase();
+    final normalizedPayStatus = paymentStatus.toUpperCase();
+    final TransactionStatus resolvedStatus;
+    if (normalizedStatus == 'COMPLETED' || normalizedPayStatus == 'PAID') {
+      resolvedStatus = TransactionStatus.completed;
+    } else if (normalizedStatus == 'CANCELLED') {
+      resolvedStatus = TransactionStatus.cancelled;
+    } else {
+      resolvedStatus = TransactionStatus.pending;
+    }
+
     return SaleRecord(
       id: saleId,
       invoiceNumber: transactionNo,
@@ -362,9 +373,7 @@ class CheckoutResult extends Equatable {
       cashierName: cashierName,
       createdAt: createdAt,
       paymentMethod: method,
-      status: paymentStatus.toUpperCase() == 'PAID'
-          ? TransactionStatus.completed
-          : TransactionStatus.pending,
+      status: resolvedStatus,
       items: items,
       totalAmount: totalAmount,
       amountPaid: paidAmount,

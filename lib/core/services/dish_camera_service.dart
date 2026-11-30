@@ -28,11 +28,17 @@ class RealDishCameraDriver implements DishCameraDriver {
 
   @override
   CameraController createController(CameraDescription description) {
+    final streamFormat = kIsWeb
+        ? null
+        : (defaultTargetPlatform == TargetPlatform.iOS ||
+                defaultTargetPlatform == TargetPlatform.macOS
+            ? ImageFormatGroup.bgra8888
+            : ImageFormatGroup.yuv420);
     return CameraController(
       description,
       ResolutionPreset.high,
       enableAudio: false,
-      imageFormatGroup: ImageFormatGroup.jpeg,
+      imageFormatGroup: streamFormat,
     );
   }
 }
@@ -203,6 +209,41 @@ class DishCameraSession {
     }
   }
 
+  /// Memulai stream frame kamera real-time untuk deteksi otomatis AI tanpa suara shutter.
+  Future<bool> startImageStream(void Function(CameraImage image) onFrame) async {
+    final controller = _controller;
+    if (_disposed ||
+        controller == null ||
+        !controller.value.isInitialized) {
+      return false;
+    }
+    if (controller.value.isStreamingImages) {
+      return true;
+    }
+    try {
+      if (!controller.supportsImageStreaming()) {
+        return false;
+      }
+      await controller.startImageStream(onFrame);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Menghentikan stream frame real-time kamera secara aman.
+  Future<void> stopImageStream() async {
+    final controller = _controller;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        !controller.value.isStreamingImages) {
+      return;
+    }
+    try {
+      await controller.stopImageStream();
+    } catch (_) {}
+  }
+
   /// Mengambil gambar dari kamera nyata; mengembalikan `null` jika belum siap.
   Future<XFile?> takePicture() async {
     final controller = _controller;
@@ -213,6 +254,9 @@ class DishCameraSession {
       return null;
     }
     try {
+      if (controller.value.isStreamingImages) {
+        await stopImageStream();
+      }
       return await controller.takePicture();
     } on CameraException {
       return null;
@@ -222,6 +266,7 @@ class DishCameraSession {
   }
 
   Future<void> pauseOrDisposeForBackground() async {
+    await stopImageStream();
     await _disposeCurrentController();
   }
 
@@ -233,6 +278,11 @@ class DishCameraSession {
 
   Future<void> _safeDisposeController(CameraController? controller) async {
     if (controller == null) return;
+    try {
+      if (controller.value.isInitialized && controller.value.isStreamingImages) {
+        await controller.stopImageStream();
+      }
+    } catch (_) {}
     try {
       await controller.dispose();
     } catch (_) {}

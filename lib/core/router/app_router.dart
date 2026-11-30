@@ -98,7 +98,9 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => _buildSlideUpPage(
           context: context,
           state: state,
-          child: const QrisPaymentScreen(),
+          child: QrisPaymentScreen(
+            allowCashSwitch: state.extra is bool ? state.extra as bool : true,
+          ),
         ),
       ),
       GoRoute(

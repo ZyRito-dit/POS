@@ -20,6 +20,9 @@ class DishDetectedBox extends Equatable {
   final Rect normalizedRect;
   final PosProduct product;
   final String fallbackAsset;
+  final int qty;
+  final double? confidence;
+  final bool isFromServerCoordinates;
 
   const DishDetectedBox({
     required this.label,
@@ -27,7 +30,76 @@ class DishDetectedBox extends Equatable {
     required this.normalizedRect,
     required this.product,
     required this.fallbackAsset,
+    this.qty = 1,
+    this.confidence,
+    this.isFromServerCoordinates = false,
   });
+
+  /// Menghasilkan daftar bounding box visual untuk item terdeteksi ketika
+  /// pratinjau berlangsung secara real-time atau ketika server belum menyertakan
+  /// koordinat `bbox` numerik per item.
+  static List<DishDetectedBox> buildDisplayBoxes({
+    required List<DishOrderLine> lines,
+    required DishRecognitionCategory category,
+    List<Rect?> serverBboxes = const [],
+  }) {
+    if (lines.isEmpty) return const [];
+
+    if (lines.length == 1) {
+      final first = lines.first;
+      final serverRect =
+          serverBboxes.isNotEmpty ? serverBboxes.first : null;
+      final defaultSingleRect = category == DishRecognitionCategory.paket
+          ? const Rect.fromLTRB(0.12, 0.12, 0.88, 0.88)
+          : const Rect.fromLTRB(0.14, 0.14, 0.86, 0.86);
+      return [
+        DishDetectedBox(
+          label: first.product.name,
+          price: first.product.basePrice,
+          normalizedRect: serverRect ?? defaultSingleRect,
+          product: first.product,
+          fallbackAsset: first.fallbackAsset,
+          qty: first.qty,
+          confidence: first.confidence,
+          isFromServerCoordinates: serverRect != null,
+        ),
+      ];
+    }
+
+    const presetSlots = <Rect>[
+      Rect.fromLTRB(0.10, 0.14, 0.54, 0.58),
+      Rect.fromLTRB(0.42, 0.38, 0.90, 0.86),
+      Rect.fromLTRB(0.56, 0.12, 0.92, 0.46),
+      Rect.fromLTRB(0.08, 0.54, 0.46, 0.88),
+    ];
+
+    final boxes = <DishDetectedBox>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final serverRect = i < serverBboxes.length ? serverBboxes[i] : null;
+      final fallbackRect = i < presetSlots.length
+          ? presetSlots[i]
+          : Rect.fromLTRB(
+              0.08 + ((i % 2) * 0.44),
+              0.14 + (((i ~/ 2) % 2) * 0.38),
+              0.48 + ((i % 2) * 0.44),
+              0.50 + (((i ~/ 2) % 2) * 0.36),
+            );
+      boxes.add(
+        DishDetectedBox(
+          label: line.product.name,
+          price: line.product.basePrice,
+          normalizedRect: serverRect ?? fallbackRect,
+          product: line.product,
+          fallbackAsset: line.fallbackAsset,
+          qty: line.qty,
+          confidence: line.confidence,
+          isFromServerCoordinates: serverRect != null,
+        ),
+      );
+    }
+    return boxes;
+  }
 
   @override
   List<Object?> get props => [
@@ -36,6 +108,9 @@ class DishDetectedBox extends Equatable {
         normalizedRect,
         product,
         fallbackAsset,
+        qty,
+        confidence,
+        isFromServerCoordinates,
       ];
 }
 

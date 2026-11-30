@@ -9,6 +9,7 @@ import 'package:pos_apps_umkm/data/repositories/pos_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
 import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/payment_success_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/qris_code_display.dart';
 
@@ -18,7 +19,15 @@ import 'package:pos_apps_umkm/presentation/screens/pos/widgets/qris_code_display
 /// nominal Total Tagihan, status "Menunggu Konfirmasi Pembayaran",
 /// serta tombol "Batalkan Pembayaran".
 class QrisPaymentScreen extends ConsumerStatefulWidget {
-  const QrisPaymentScreen({super.key});
+  /// Menentukan apakah opsi cadangan "Ganti ke Tunai" ditampilkan saat
+  /// QRIS kedaluwarsa atau dibatalkan. Pada alur AI Dish Recognition bernilai
+  /// `false` agar pembayaran murni hanya melalui QRIS.
+  final bool allowCashSwitch;
+
+  const QrisPaymentScreen({
+    super.key,
+    this.allowCashSwitch = true,
+  });
 
   @override
   ConsumerState<QrisPaymentScreen> createState() => _QrisPaymentScreenState();
@@ -91,6 +100,15 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     });
   }
 
+  Future<void> _cancelActiveSaleOnServer({required String reason}) async {
+    final result = _qrisCheckoutResult;
+    if (result == null) return;
+    await ref.read(salesProvider.notifier).cancelSale(
+          result.saleId,
+          reason: reason,
+        );
+  }
+
   void _onExpired() {
     _qrisPollTimer?.cancel();
     _countdownTimer?.cancel();
@@ -98,33 +116,48 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
 
     setState(() {
       _isExpired = true;
-      _qrisErrorMessage =
-          'QRIS telah kedaluwarsa. Silakan buat ulang QR atau ganti ke tunai.';
+      _qrisErrorMessage = widget.allowCashSwitch
+          ? 'QRIS telah kedaluwarsa. Silakan buat ulang QR atau ganti ke tunai.'
+          : 'QRIS telah kedaluwarsa. Silakan buat ulang QR.';
     });
 
+    _cancelActiveSaleOnServer(
+      reason: 'QRIS kedaluwarsa di layar pembayaran',
+    );
     _startAutoCloseTimer();
   }
 
-  void _onCancel() async {
+  void _onCancel() {
     _qrisPollTimer?.cancel();
     _countdownTimer?.cancel();
     if (_isCancelled) return;
 
     setState(() {
       _isCancelled = true;
-      _qrisErrorMessage =
-          'Transaksi QRIS dibatalkan. Silakan buat ulang QR atau ganti ke tunai.';
+      _qrisErrorMessage = widget.allowCashSwitch
+          ? 'Transaksi QRIS dibatalkan. Silakan buat ulang QR atau ganti ke tunai.'
+          : 'Transaksi QRIS dibatalkan. Silakan buat ulang QR.';
     });
 
-    if (_qrisCheckoutResult != null) {
-      final saleId = _qrisCheckoutResult!.saleId;
-      ref.read(salesProvider.notifier).cancelSale(
-            saleId,
-            reason: 'Dibatalkan oleh kasir di layar pembayaran QRIS',
-          );
-    }
-
+    _cancelActiveSaleOnServer(
+      reason: 'Dibatalkan oleh kasir di layar pembayaran QRIS',
+    );
     _startAutoCloseTimer();
+  }
+
+  Future<void> _handleSystemBack() async {
+    if (_isCancelled || _isExpired || _qrisCheckoutResult == null) {
+      _navigateBack();
+      return;
+    }
+    _qrisPollTimer?.cancel();
+    _countdownTimer?.cancel();
+    _autoCloseTimer?.cancel();
+    setState(() => _isCancelled = true);
+    await _cancelActiveSaleOnServer(
+      reason: 'Dibatalkan melalui tombol kembali di layar pembayaran QRIS',
+    );
+    _navigateBack();
   }
 
   /// Timer tutup otomatis layar (misal kembali ke katalog setelah 10 detik kedaluwarsa/dibatalkan)
@@ -190,7 +223,6 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
   /// Memulai alur inisiasi QRIS dinamis via API
   Future<void> _initiateQris() async {
     final cartItems = ref.read(cartProvider);
-    final total = ref.read(cartTotalAmountProvider);
     if (cartItems.isEmpty) return;
 
     final selectedOutlet = ref.read(selectedOutletProvider);
@@ -205,11 +237,10 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
       _qrisErrorMessage = null;
     });
 
-    // 1. Eksekusi Checkout Kasir via API /api/v1/pos/checkout untuk QRIS
+    // 1. Eksekusi Checkout Kasir via API /api/v1/pos/checkout untuk QRIS (status awal PENDING)
     final (checkoutResult, checkoutFailure) = await repo.checkout(
       outletId: outletId,
       paymentMethod: 'QRIS',
-      cashReceived: total,
       items: cartItems,
       receiptFormat: 'A',
     );
@@ -226,13 +257,19 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     }
 
     _qrisCheckoutResult = checkoutResult;
+    // Catat transaksi PENDING ke riwayat transaksi lokal agar pembatalan langsung terlihat sebagai Cancelled.
+    ref.read(salesProvider.notifier).addSale(
+          checkoutResult.toSaleRecord(method: PaymentMethod.qris),
+        );
+
+    if (_isCancelled || _isExpired) return;
 
     // 2. Inisiasi QRIS dinamis via API /api/v1/sales/{sale_id}/payments/qris
     final (qrisInfo, qrisFailure) = await repo.initiateQris(
       saleId: checkoutResult.saleId,
     );
 
-    if (!mounted) return;
+    if (!mounted || _isCancelled || _isExpired) return;
 
     if (qrisFailure != null || qrisInfo == null) {
       setState(() {
@@ -261,7 +298,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
       final repo = ref.read(posRepositoryProvider);
       final (statusInfo, _) =
           await repo.checkPaymentStatus(paymentId: paymentId);
-      if (!mounted) return;
+      if (!mounted || _isCancelled || _isExpired) return;
 
       if (statusInfo != null) {
         if (statusInfo.isPaid) {
@@ -281,6 +318,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
 
   /// Penanganan saat pembayaran QRIS berhasil terkonfirmasi
   Future<void> _onPaymentSuccess({required SaleRecord saleRecord}) async {
+    if (_isCancelled || _isExpired) return;
     _qrisPollTimer?.cancel();
     final selectedOutlet = ref.read(selectedOutletProvider);
 
@@ -301,10 +339,10 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     if (printerConfig.autoPrintOnCheckout && printerConfig.isConnected) {
       ref.read(thermalPrinterServiceProvider).printSaleReceipt(
             config: printerConfig,
-            sale: saleRecord,
+            sale: completedRecord,
             storeName: selectedOutlet?.name ??
-                (saleRecord.terminalCode.isNotEmpty
-                    ? saleRecord.terminalCode
+                (completedRecord.terminalCode.isNotEmpty
+                    ? completedRecord.terminalCode
                     : 'Kopi Kato - Cabang Sudirman'),
             storeAddress: selectedOutlet?.address ??
                 'Jl. Jenderal Sudirman No. 1, Jakarta Pusat',
@@ -316,12 +354,22 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     if (!mounted) return;
 
     // Navigasi ke Halaman Pembayaran Berhasil & Format Struk (Gambar 1)
-    context.go(AppRoutes.paymentSuccess, extra: saleRecord);
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      router.go(AppRoutes.paymentSuccess, extra: completedRecord);
+      return;
+    }
+
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => PaymentSuccessScreen(saleRecord: completedRecord),
+      ),
+    );
   }
 
   /// Opsi simulasi pelunasan instan untuk pengujian lokal / sandbox
   Future<void> _simulateOrVerify() async {
-    if (_qrisInfo == null) return;
+    if (_qrisInfo == null || _isCancelled || _isExpired) return;
 
     setState(() => _isProcessing = true);
     final repo = ref.read(posRepositoryProvider);
@@ -331,7 +379,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     final (isPaid, _, _) =
         await repo.verifyPayment(paymentId: _qrisInfo!.paymentId);
 
-    if (!mounted) return;
+    if (!mounted || _isCancelled || _isExpired) return;
     setState(() => _isProcessing = false);
 
     if (isPaid && _qrisCheckoutResult != null) {
@@ -362,36 +410,46 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     final screenHeight = size.height;
     final isMobile = screenWidth < 600;
     final isLandscapeShort = screenHeight < 520;
+    final canPopDirectly =
+        _isCancelled || _isExpired || _qrisCheckoutResult == null;
 
-    return PaymentBackgroundScaffold(
-      child: Container(
-        width: double.infinity,
-        constraints: BoxConstraints(
-          maxWidth: isLandscapeShort ? 620 : (isMobile ? 420 : 480),
+    return PopScope(
+      canPop: canPopDirectly,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) {
+          _handleSystemBack();
+        }
+      },
+      child: PaymentBackgroundScaffold(
+        child: Container(
+          width: double.infinity,
+          constraints: BoxConstraints(
+            maxWidth: isLandscapeShort ? 620 : (isMobile ? 420 : 480),
+          ),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0D000000),
+                blurRadius: 20,
+                offset: Offset(0, 0),
+              ),
+              BoxShadow(
+                color: Color(0x14000000),
+                blurRadius: 30,
+                offset: Offset(0, 10),
+              ),
+            ],
+          ),
+          padding: EdgeInsets.symmetric(
+            horizontal: isLandscapeShort ? 24 : (isMobile ? 24 : 36),
+            vertical: isLandscapeShort ? 18 : (isMobile ? 28 : 36),
+          ),
+          child: isLandscapeShort
+              ? _buildLandscapeContent(context, totalTagihan)
+              : _buildPortraitContent(context, totalTagihan, isMobile),
         ),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x0D000000),
-              blurRadius: 20,
-              offset: Offset(0, 0),
-            ),
-            BoxShadow(
-              color: Color(0x14000000),
-              blurRadius: 30,
-              offset: Offset(0, 10),
-            ),
-          ],
-        ),
-        padding: EdgeInsets.symmetric(
-          horizontal: isLandscapeShort ? 24 : (isMobile ? 24 : 36),
-          vertical: isLandscapeShort ? 18 : (isMobile ? 28 : 36),
-        ),
-        child: isLandscapeShort
-            ? _buildLandscapeContent(context, totalTagihan)
-            : _buildPortraitContent(context, totalTagihan, isMobile),
       ),
     );
   }
@@ -687,31 +745,58 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
               ),
             ),
 
-            // Tombol Ganti ke Tunai
-            OutlinedButton.icon(
-              onPressed: _onSwitchToCash,
-              icon: const Icon(Icons.payments_outlined, size: 16),
-              label: const Text(
-                'Ganti ke Tunai',
-                style: TextStyle(
-                  fontFamily: 'Open Sans',
-                  fontWeight: FontWeight.w700,
-                  fontSize: 12,
+            if (widget.allowCashSwitch)
+              // Tombol Ganti ke Tunai (khusus kasir ritel reguler)
+              OutlinedButton.icon(
+                onPressed: _onSwitchToCash,
+                icon: const Icon(Icons.payments_outlined, size: 16),
+                label: const Text(
+                  'Ganti ke Tunai',
+                  style: TextStyle(
+                    fontFamily: 'Open Sans',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: Color(0xFF5247A1), width: 1.5),
+                  backgroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF5247A1),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                ),
+              )
+            else
+              // Mode QRIS saja (tanpa Cash): kembali ke kamera
+              OutlinedButton.icon(
+                onPressed: _navigateBack,
+                icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                label: const Text(
+                  'Kembali',
+                  style: TextStyle(
+                    fontFamily: 'Open Sans',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: Color(0xFF5247A1), width: 1.5),
+                  backgroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF5247A1),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
                 ),
               ),
-              style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: Color(0xFF5247A1), width: 1.5),
-                backgroundColor: Colors.white,
-                foregroundColor: const Color(0xFF5247A1),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-              ),
-            ),
           ],
         ),
         const SizedBox(height: 10),

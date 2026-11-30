@@ -10,13 +10,15 @@ import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/errors/app_failure.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
 import 'package:pos_apps_umkm/core/services/dish_camera_service.dart';
+import 'package:pos_apps_umkm/core/utils/camera_frame_encoder.dart';
 import 'package:pos_apps_umkm/core/utils/formatters.dart';
+import 'package:pos_apps_umkm/core/utils/live_scene_change_detector.dart';
 import 'package:pos_apps_umkm/data/repositories/dish_recognition_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/home/widgets/kato_topbar.dart';
-import 'package:pos_apps_umkm/presentation/screens/pos/payment_screen.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/qris_payment_screen.dart';
 
 /// Signature fungsi pengenalan hidangan dari foto hasil tangkapan kamera.
 typedef DishRecognizeFn = Future<(DishRecognitionResult?, AppFailure?)> Function({
@@ -27,6 +29,16 @@ typedef DishRecognizeFn = Future<(DishRecognitionResult?, AppFailure?)> Function
   Uint8List? imageBytes,
   double? threshold,
 });
+
+/// Jeda minimum antar permintaan scan real-time ke `/api/v1/pos/recognize`.
+final dishLiveScanCooldownProvider = Provider<Duration>(
+  (ref) => const Duration(milliseconds: 1200),
+);
+
+/// Durasi stabilisasi (tangan diam setelah mengubah nampan) sebelum frame ditembak.
+final dishLiveSettleDurationProvider = Provider<Duration>(
+  (ref) => const Duration(milliseconds: 450),
+);
 
 /// Provider pengenalan hidangan yang terhubung ke endpoint backend
 /// `POST /api/v1/pos/recognize` dan dapat di-override pada pengujian.
@@ -76,12 +88,25 @@ class _DishRecognitionScanScreenState
   bool _isCapturing = false;
   bool _isCapturedView = false;
   bool _isUnrecognizedVisible = false;
+  bool _annotatedLoadFailed = false;
+  bool _liveAutoDetectEnabled = true;
+  bool _isStreamActive = false;
+  bool _isLiveScanning = false;
+  SceneTriggerPhase _scenePhase = SceneTriggerPhase.idle;
+  String? _liveStatusError;
+  int _scanEpoch = 0;
+
+  late final LiveSceneChangeDetector _sceneDetector;
+
   String? _capturedImagePath;
   String? _annotatedImageUrl;
   int _captureSequence = 0;
 
   List<DishDetectedBox> _currentBoxes = const [];
+  List<DishDetectedBox> _liveBoxes = const [];
+  List<DishOrderLine> _liveLines = const [];
   List<DishOrderLine> _lastShotLines = const [];
+  List<String> _outOfStockWarnings = const [];
   final List<DishOrderLine> _orderLines = [];
 
   @override
@@ -89,12 +114,23 @@ class _DishRecognitionScanScreenState
     super.initState();
     _activeCategory = widget.initialCategory;
     _cameraSession = DishCameraSession(driver: ref.read(dishCameraDriverProvider));
+    _sceneDetector = LiveSceneChangeDetector(
+      settleDuration: ref.read(dishLiveSettleDurationProvider),
+      minScanInterval: ref.read(dishLiveScanCooldownProvider),
+    );
+    // Pastikan katalog outlet langsung hangat sebelum deteksi kamera berjalan.
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(posProductsProvider);
+      }
+    });
     WidgetsBinding.instance.addObserver(this);
     _initCamera();
   }
 
   @override
   void dispose() {
+    _scanEpoch += 1;
     WidgetsBinding.instance.removeObserver(this);
     _cameraSession.dispose();
     super.dispose();
@@ -104,6 +140,9 @@ class _DishRecognitionScanScreenState
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
+      _scanEpoch += 1;
+      _isStreamActive = false;
+      _isLiveScanning = false;
       _cameraSession.pauseOrDisposeForBackground();
       if (mounted && _cameraState.status == DishCameraStatus.ready) {
         setState(() {
@@ -117,22 +156,243 @@ class _DishRecognitionScanScreenState
 
   Future<void> _initCamera() async {
     if (!mounted) return;
+    _sceneDetector.reset();
     setState(() {
       _cameraState = const DishCameraState.initializing();
+      _isStreamActive = false;
+      _scenePhase = SceneTriggerPhase.idle;
     });
     final nextState = await _cameraSession.initialize();
     if (!mounted) return;
     setState(() {
       _cameraState = nextState;
     });
+    if (nextState.status == DishCameraStatus.ready &&
+        !_isCapturedView &&
+        _liveAutoDetectEnabled) {
+      await _startLiveStreamDetection();
+    }
+  }
+
+  Future<void> _startLiveStreamDetection() async {
+    if (!mounted ||
+        _isCapturedView ||
+        _isCapturing ||
+        !_liveAutoDetectEnabled ||
+        _cameraState.status != DishCameraStatus.ready) {
+      return;
+    }
+    final started = await _cameraSession.startImageStream(_onCameraStreamFrame);
+    if (!mounted) return;
+    if (started != _isStreamActive) {
+      setState(() => _isStreamActive = started);
+    }
+  }
+
+  Future<void> _stopLiveStreamDetection() async {
+    _isStreamActive = false;
+    _isLiveScanning = false;
+    _scenePhase = SceneTriggerPhase.idle;
+    _sceneDetector.reset();
+    await _cameraSession.stopImageStream();
+  }
+
+  void _toggleLiveAutoDetect() {
+    final nextEnabled = !_liveAutoDetectEnabled;
+    _scanEpoch += 1;
+    _sceneDetector.reset();
+    setState(() {
+      _liveAutoDetectEnabled = nextEnabled;
+      _liveStatusError = null;
+      _scenePhase = SceneTriggerPhase.idle;
+      _isLiveScanning = false;
+      if (!nextEnabled) {
+        _isStreamActive = false;
+        _liveBoxes = const [];
+        _liveLines = const [];
+      }
+    });
+    if (nextEnabled) {
+      _startLiveStreamDetection();
+    } else {
+      _cameraSession.stopImageStream();
+    }
+  }
+
+  void _onCameraStreamFrame(CameraImage image) {
+    if (!mounted ||
+        !_liveAutoDetectEnabled ||
+        _isCapturedView ||
+        _isCapturing ||
+        _isLiveScanning) {
+      return;
+    }
+
+    final signature = SceneLumaSignature.fromCameraImage(image);
+    if (signature == null) return;
+
+    final decision = _sceneDetector.evaluate(
+      signature,
+      now: DateTime.now(),
+      isScanInFlight: _isLiveScanning,
+    );
+    if (decision.phase != _scenePhase && mounted) {
+      setState(() => _scenePhase = decision.phase);
+    }
+    if (!decision.shouldScan) return;
+
+    _processLiveCameraFrame(image, signature);
+  }
+
+  Future<void> _processLiveCameraFrame(
+    CameraImage image,
+    SceneLumaSignature signature,
+  ) async {
+    final epoch = _scanEpoch;
+    final activeCategory = _activeCategory;
+    if (mounted) {
+      setState(() => _isLiveScanning = true);
+    } else {
+      _isLiveScanning = true;
+    }
+
+    try {
+      final pngBytes = await CameraFrameEncoder.encodeCameraImageToPng(
+        image,
+        maxDimension: 480,
+      );
+      if (pngBytes == null ||
+          !mounted ||
+          epoch != _scanEpoch ||
+          activeCategory != _activeCategory ||
+          _isCapturedView ||
+          _isCapturing) {
+        return;
+      }
+
+      final catalogProducts = ref.read(posProductsProvider);
+      final recognizer = ref.read(dishRecognizerProvider);
+      final (result, failure) = await recognizer(
+        category: activeCategory,
+        catalogProducts: catalogProducts,
+        captureSequence: _captureSequence,
+        imageBytes: pngBytes,
+      );
+
+      if (!mounted ||
+          epoch != _scanEpoch ||
+          activeCategory != _activeCategory ||
+          _isCapturedView ||
+          _isCapturing) {
+        return;
+      }
+
+      if (failure != null) {
+        _sceneDetector.markScanFailed(DateTime.now());
+        setState(() => _liveStatusError = failure.message);
+        return;
+      }
+
+      _sceneDetector.markScanSucceeded(signature);
+      final detectedLines = result?.effectiveLines ?? const <DishOrderLine>[];
+      if (detectedLines.isEmpty && (result?.unrecognizedCount ?? 0) > 0) {
+        setState(() {
+          _liveStatusError = null;
+          _scenePhase = SceneTriggerPhase.idle;
+          _liveLines = const [];
+          _liveBoxes = const [];
+          _annotatedImageUrl = null;
+          _annotatedLoadFailed = false;
+          _isUnrecognizedVisible = true;
+          _outOfStockWarnings = const [];
+        });
+        return;
+      }
+
+      final boxes = (result != null && result.isRecognized && detectedLines.isNotEmpty)
+          ? (result.boxes.isNotEmpty
+              ? result.boxes
+              : DishDetectedBox.buildDisplayBoxes(
+                  lines: detectedLines,
+                  category: activeCategory,
+                ))
+          : const <DishDetectedBox>[];
+
+      final stockWarnings = _findStockIssueLabels(
+        _mergeOrderLines(_orderLines, detectedLines),
+      );
+
+      setState(() {
+        _liveStatusError = null;
+        _scenePhase = SceneTriggerPhase.idle;
+        _isUnrecognizedVisible = false;
+        _liveLines = detectedLines;
+        _liveBoxes = boxes;
+        _outOfStockWarnings = stockWarnings;
+      });
+    } catch (_) {
+      if (epoch == _scanEpoch) {
+        _sceneDetector.markScanFailed(DateTime.now());
+      }
+    } finally {
+      if (epoch == _scanEpoch) {
+        if (mounted) {
+          setState(() => _isLiveScanning = false);
+        } else {
+          _isLiveScanning = false;
+        }
+      }
+    }
   }
 
   String get _categoryLabel => _activeCategory == DishRecognitionCategory.paket
       ? 'Menu Paket'
       : 'Menu Satuan';
 
+  bool get _hasBlockingModal =>
+      _isUnrecognizedVisible || _outOfStockWarnings.isNotEmpty;
+
+  List<DishOrderLine> _mergeOrderLines(
+    List<DishOrderLine> base,
+    List<DishOrderLine> incoming,
+  ) {
+    if (incoming.isEmpty) return base;
+    if (base.isEmpty) return incoming;
+
+    final merged = List<DishOrderLine>.from(base);
+    for (final line in incoming) {
+      final idx = merged.indexWhere((e) => e.product.id == line.product.id);
+      if (idx == -1) {
+        merged.add(line);
+      } else {
+        final existing = merged[idx];
+        merged[idx] = existing.copyWith(qty: existing.qty + line.qty);
+      }
+    }
+    return merged;
+  }
+
+  List<String> _findStockIssueLabels(List<DishOrderLine> lines) {
+    if (lines.isEmpty) return const [];
+    final merged = _mergeOrderLines(const [], lines);
+    final issues = <String>[];
+    for (final line in merged) {
+      if (line.product.isOutOfStock) {
+        issues.add('${line.product.name} (stok habis)');
+      } else if (line.qty > line.product.stock) {
+        issues.add(
+          '${line.product.name} (sisa ${line.product.stock}, terdeteksi ${line.qty})',
+        );
+      }
+    }
+    return issues;
+  }
+
+  List<DishOrderLine> get _effectiveOrderLines =>
+      _mergeOrderLines(_orderLines, _liveLines);
+
   int get _totalOrderAmount =>
-      _orderLines.fold<int>(0, (sum, line) => sum + line.subtotal);
+      _effectiveOrderLines.fold<int>(0, (sum, line) => sum + line.subtotal);
 
   void _handleBackToCategory(BuildContext context) {
     final router = GoRouter.maybeOf(context);
@@ -148,22 +408,11 @@ class _DishRecognitionScanScreenState
   }
 
   void _toggleCategoryMode() {
-    setState(() {
-      _activeCategory = _activeCategory == DishRecognitionCategory.paket
+    _resetToLiveScanState(
+      nextCategory: _activeCategory == DishRecognitionCategory.paket
           ? DishRecognitionCategory.satuan
-          : DishRecognitionCategory.paket;
-      _isCapturedView = false;
-      _isUnrecognizedVisible = false;
-      _capturedImagePath = null;
-      _annotatedImageUrl = null;
-      _currentBoxes = const [];
-      _lastShotLines = const [];
-    });
-    if (_cameraState.controller == null &&
-        _cameraState.status != DishCameraStatus.unavailable &&
-        _cameraState.status != DishCameraStatus.permissionDenied) {
-      _initCamera();
-    }
+          : DishRecognitionCategory.paket,
+    );
   }
 
   Future<void> _handleCapturePressed() async {
@@ -175,22 +424,38 @@ class _DishRecognitionScanScreenState
       return;
     }
 
-    setState(() => _isCapturing = true);
+    _scanEpoch += 1;
+    final epoch = _scanEpoch;
+    final activeCategory = _activeCategory;
+    setState(() {
+      _isCapturing = true;
+      _isLiveScanning = false;
+      _annotatedLoadFailed = false;
+    });
     try {
       String? photoPath;
       Uint8List? fallbackBytes;
       if (_cameraState.status == DishCameraStatus.ready) {
+        await _stopLiveStreamDetection();
         final capturedFile = await _cameraSession.takePicture();
+        if (!mounted ||
+            epoch != _scanEpoch ||
+            activeCategory != _activeCategory) {
+          return;
+        }
         photoPath = capturedFile?.path;
         if (photoPath == null || photoPath.isEmpty) {
           _showErrorSnackBar(
             'Gagal mengambil foto dari kamera. Silakan coba lagi.',
           );
+          if (_liveAutoDetectEnabled) {
+            _startLiveStreamDetection();
+          }
           return;
         }
       } else {
         // Fallback aman untuk desktop / simulator tanpa kamera fisik.
-        final fallbackAsset = _activeCategory == DishRecognitionCategory.paket
+        final fallbackAsset = activeCategory == DishRecognitionCategory.paket
             ? 'assets/images/dish_menu_paket.png'
             : 'assets/images/dish_satuan_nasi.png';
         try {
@@ -199,20 +464,34 @@ class _DishRecognitionScanScreenState
         } catch (_) {}
       }
 
+      if (!mounted ||
+          epoch != _scanEpoch ||
+          activeCategory != _activeCategory) {
+        return;
+      }
+
       final catalogProducts = ref.read(posProductsProvider);
       final recognizer = ref.read(dishRecognizerProvider);
       final (result, failure) = await recognizer(
-        category: _activeCategory,
+        category: activeCategory,
         catalogProducts: catalogProducts,
         captureSequence: _captureSequence,
         imagePath: photoPath,
         imageBytes: fallbackBytes,
       );
 
-      if (!mounted) return;
+      if (!mounted ||
+          epoch != _scanEpoch ||
+          activeCategory != _activeCategory) {
+        return;
+      }
 
       if (failure != null) {
         _showErrorSnackBar(failure.message);
+        if (_cameraState.status == DishCameraStatus.ready &&
+            _liveAutoDetectEnabled) {
+          _startLiveStreamDetection();
+        }
         return;
       }
 
@@ -221,23 +500,38 @@ class _DishRecognitionScanScreenState
         setState(() {
           _capturedImagePath = photoPath;
           _annotatedImageUrl = result?.annotatedImageUrl;
+          _annotatedLoadFailed = false;
           _isCapturedView = false;
           _isUnrecognizedVisible = true;
+          _outOfStockWarnings = const [];
           _currentBoxes = const [];
+          _liveBoxes = const [];
+          _liveLines = const [];
           _lastShotLines = const [];
         });
         return;
       }
 
+      final boxes = result.boxes.isNotEmpty
+          ? result.boxes
+          : DishDetectedBox.buildDisplayBoxes(
+              lines: shotLines,
+              category: activeCategory,
+            );
+
       setState(() {
         _capturedImagePath = photoPath;
         _annotatedImageUrl = result.annotatedImageUrl;
+        _annotatedLoadFailed = false;
         _isCapturedView = true;
         _isUnrecognizedVisible = false;
-        _currentBoxes = result.boxes;
+        _currentBoxes = boxes;
+        _liveBoxes = const [];
+        _liveLines = const [];
         _lastShotLines = shotLines;
         _captureSequence += 1;
         _mergeShotIntoOrderLines(shotLines);
+        _outOfStockWarnings = _findStockIssueLabels(_orderLines);
       });
 
       if (result.unrecognizedCount > 0) {
@@ -246,8 +540,12 @@ class _DishRecognitionScanScreenState
         );
       }
     } finally {
-      if (mounted) {
-        setState(() => _isCapturing = false);
+      if (epoch == _scanEpoch) {
+        if (mounted) {
+          setState(() => _isCapturing = false);
+        } else {
+          _isCapturing = false;
+        }
       }
     }
   }
@@ -289,76 +587,121 @@ class _DishRecognitionScanScreenState
   }
 
   void _retakeCurrentCapture() {
-    setState(() {
-      // Batalkan kontribusi bidikan terakhir saat kasir menekan "Ambil Gambar" ulang.
-      for (final shot in _lastShotLines) {
-        final idx = _orderLines.indexWhere(
-          (line) => line.product.id == shot.product.id,
-        );
-        if (idx != -1) {
-          final nextQty = _orderLines[idx].qty - shot.qty;
-          if (nextQty <= 0) {
-            _orderLines.removeAt(idx);
-          } else {
-            _orderLines[idx] = _orderLines[idx].copyWith(qty: nextQty);
+    _resetToLiveScanState(
+      onBeforeReset: () {
+        // Batalkan kontribusi bidikan terakhir saat kasir menekan "Ambil Gambar" ulang.
+        for (final shot in _lastShotLines) {
+          final idx = _orderLines.indexWhere(
+            (line) => line.product.id == shot.product.id,
+          );
+          if (idx != -1) {
+            final nextQty = _orderLines[idx].qty - shot.qty;
+            if (nextQty <= 0) {
+              _orderLines.removeAt(idx);
+            } else {
+              _orderLines[idx] = _orderLines[idx].copyWith(qty: nextQty);
+            }
           }
         }
+      },
+    );
+  }
+
+  void _handleNextCapture() => _resetToLiveScanState();
+
+  void _dismissUnrecognizedModal() => _resetToLiveScanState();
+
+  void _resetToLiveScanState({
+    DishRecognitionCategory? nextCategory,
+    VoidCallback? onBeforeReset,
+  }) {
+    _scanEpoch += 1;
+    _sceneDetector.reset();
+    setState(() {
+      onBeforeReset?.call();
+      if (nextCategory != null) {
+        _activeCategory = nextCategory;
       }
-      _lastShotLines = const [];
-      _currentBoxes = const [];
-      _capturedImagePath = null;
-      _annotatedImageUrl = null;
+      _isCapturing = false;
+      _isLiveScanning = false;
       _isCapturedView = false;
       _isUnrecognizedVisible = false;
-    });
-  }
-
-  void _handleNextCapture() {
-    // Pertahankan _orderLines yang sudah terdeteksi, lalu buka kamera lagi untuk nampan berikutnya.
-    setState(() {
-      _isCapturedView = false;
-      _isUnrecognizedVisible = false;
+      _outOfStockWarnings = const [];
+      _annotatedLoadFailed = false;
       _capturedImagePath = null;
       _annotatedImageUrl = null;
       _currentBoxes = const [];
+      _liveBoxes = const [];
+      _liveLines = const [];
+      _liveStatusError = null;
       _lastShotLines = const [];
+      _scenePhase = SceneTriggerPhase.idle;
     });
-  }
-
-  void _dismissUnrecognizedModal() {
-    setState(() {
-      _isUnrecognizedVisible = false;
-      _capturedImagePath = null;
-      _annotatedImageUrl = null;
-      _currentBoxes = const [];
-    });
+    if (_cameraState.controller == null &&
+        _cameraState.status != DishCameraStatus.unavailable &&
+        _cameraState.status != DishCameraStatus.permissionDenied) {
+      _initCamera();
+    } else if (_cameraState.status == DishCameraStatus.ready &&
+        _liveAutoDetectEnabled) {
+      _startLiveStreamDetection();
+    }
   }
 
   void _removeOrderLine(int index) {
-    if (index < 0 || index >= _orderLines.length) return;
+    final effective = _effectiveOrderLines;
+    if (index < 0 || index >= effective.length) return;
+    final targetProductId = effective[index].product.id;
     setState(() {
-      _orderLines.removeAt(index);
+      _orderLines.removeWhere((line) => line.product.id == targetProductId);
+      _liveLines = _liveLines
+          .where((line) => line.product.id != targetProductId)
+          .toList();
+      _liveBoxes = _liveBoxes
+          .where((box) => box.product.id != targetProductId)
+          .toList();
+      _outOfStockWarnings = _findStockIssueLabels(_effectiveOrderLines);
     });
   }
 
-  void _proceedToPayment() {
-    if (_orderLines.isEmpty) return;
+  Future<void> _proceedToPayment() async {
+    final itemsToCheckout = _effectiveOrderLines;
+    if (itemsToCheckout.isEmpty) return;
 
-    final cartNotifier = ref.read(cartProvider.notifier);
-    cartNotifier.clear();
-    for (final line in _orderLines) {
-      cartNotifier.setExactQuantity(line.product, line.qty);
-    }
-
-    final router = GoRouter.maybeOf(context);
-    if (router != null) {
-      router.push(AppRoutes.payment);
+    final stockWarnings = _findStockIssueLabels(itemsToCheckout);
+    if (stockWarnings.isNotEmpty) {
+      setState(() => _outOfStockWarnings = stockWarnings);
       return;
     }
 
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const PaymentScreen()),
-    );
+    _scanEpoch += 1;
+    _stopLiveStreamDetection();
+
+    final mergedQtyByProduct = _mergeOrderLines(const [], itemsToCheckout);
+    final cartNotifier = ref.read(cartProvider.notifier);
+    cartNotifier.clear();
+    for (final line in mergedQtyByProduct) {
+      cartNotifier.setExactQuantity(line.product, line.qty);
+    }
+
+    // Langsung arahkan ke QRIS tanpa mengubah preferensi Tunai/QRIS di halaman Home.
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      await router.push(AppRoutes.paymentQris, extra: false);
+    } else {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const QrisPaymentScreen(allowCashSwitch: false),
+        ),
+      );
+    }
+
+    if (mounted &&
+        !_isCapturedView &&
+        _liveAutoDetectEnabled &&
+        _cameraState.status == DishCameraStatus.ready) {
+      _sceneDetector.reset();
+      _startLiveStreamDetection();
+    }
   }
 
   @override
@@ -509,7 +852,13 @@ class _DishRecognitionScanScreenState
         fit: StackFit.expand,
         children: [
           // 1. Pratinjau Kamera Bawaan atau Hasil Foto + Bounding Box
-          if (_isCapturedView)
+          if (_isCapturedView ||
+              (_isUnrecognizedVisible &&
+                  ((_capturedImagePath != null &&
+                          _capturedImagePath!.isNotEmpty) ||
+                      (_annotatedImageUrl != null &&
+                          _annotatedImageUrl!.isNotEmpty &&
+                          !_annotatedLoadFailed))))
             _buildCapturedDetectionStage(
               isMobile: isMobile,
               isShort: isShort,
@@ -520,41 +869,127 @@ class _DishRecognitionScanScreenState
               isShort: isShort,
             ),
 
-          // 2. Overlay "Menu tidak terdeteksi" bila hasil foto tidak cocok katalog
-          if (_isUnrecognizedVisible)
-            _buildUnrecognizedOverlay(isMobile: isMobile, isShort: isShort),
+          // 2. Overlay "Menu tidak terdeteksi" atau "Stok Menu Habis"
+          if (_hasBlockingModal)
+            _buildStageAlertOverlay(isMobile: isMobile, isShort: isShort),
 
-          // 3. Badge Mode Kategori Aktif di Kanan Atas ("Menu Paket" / "Menu Satuan")
+          // 3. Baris Badge Status Live AI & Mode Kategori Aktif di Bagian Atas
           Positioned(
             top: isShort ? 10 : 16,
+            left: isShort ? 12 : 20,
             right: isShort ? 12 : 20,
-            child: Material(
-              color: Colors.white,
-              elevation: 3,
-              shadowColor: Colors.black.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(100),
-              child: InkWell(
-                onTap: _toggleCategoryMode,
-                borderRadius: BorderRadius.circular(100),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: isShort ? 14 : 18,
-                    vertical: isShort ? 6 : 8,
-                  ),
-                  child: Text(
-                    _categoryLabel,
-                    style: TextStyle(
-                      fontFamily: 'Open Sans',
-                      fontWeight: FontWeight.w700,
-                      fontSize: isShort ? 12 : 13.5,
-                      color: const Color(0xFF5247A1),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (!_isCapturedView &&
+                    !_hasBlockingModal &&
+                    _cameraState.status == DishCameraStatus.ready)
+                  Flexible(child: _buildLiveAiStatusPill(isShort: isShort))
+                else
+                  const SizedBox.shrink(),
+                const SizedBox(width: 8),
+                Material(
+                  color: Colors.white,
+                  elevation: 3,
+                  shadowColor: Colors.black.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(100),
+                  child: InkWell(
+                    onTap: _toggleCategoryMode,
+                    borderRadius: BorderRadius.circular(100),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isShort ? 14 : 18,
+                        vertical: isShort ? 6 : 8,
+                      ),
+                      child: Text(
+                        _categoryLabel,
+                        style: TextStyle(
+                          fontFamily: 'Open Sans',
+                          fontWeight: FontWeight.w700,
+                          fontSize: isShort ? 12 : 13.5,
+                          color: const Color(0xFF5247A1),
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildLiveAiStatusPill({required bool isShort}) {
+    final hasError = _liveStatusError != null && _liveStatusError!.isNotEmpty;
+    final hasDetection = _liveLines.isNotEmpty;
+    final Color dotColor;
+    final String label;
+
+    if (!_liveAutoDetectEnabled) {
+      dotColor = const Color(0xFF9CA3AF);
+      label = 'Live AI Dijeda';
+    } else if (hasError) {
+      dotColor = const Color(0xFFEF4444);
+      label = 'Live AI: Gangguan Koneksi';
+    } else if (_isLiveScanning) {
+      dotColor = const Color(0xFF5247A1);
+      label = 'Live AI • Memindai...';
+    } else if (_scenePhase == SceneTriggerPhase.settling) {
+      dotColor = const Color(0xFFF59E0B);
+      label = 'Live AI • Menunggu Stabil...';
+    } else if (hasDetection) {
+      dotColor = const Color(0xFF22C55E);
+      label = 'Live AI • ${_liveLines.length} Terdeteksi';
+    } else if (_isStreamActive) {
+      dotColor = const Color(0xFF22C55E);
+      label = 'Live AI Siaga';
+    } else {
+      dotColor = const Color(0xFF5247A1);
+      label = 'Live Kamera';
+    }
+
+    return Material(
+      key: const ValueKey('live-ai-status-pill'),
+      color: Colors.black.withValues(alpha: 0.62),
+      borderRadius: BorderRadius.circular(100),
+      child: InkWell(
+        onTap: _toggleLiveAutoDetect,
+        borderRadius: BorderRadius.circular(100),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: isShort ? 10 : 14,
+            vertical: isShort ? 6 : 7,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'Open Sans',
+                    fontWeight: FontWeight.w600,
+                    fontSize: isShort ? 11.5 : 12.5,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -563,7 +998,7 @@ class _DishRecognitionScanScreenState
     required bool isMobile,
     required bool isShort,
   }) {
-    final showViewfinder = !_isUnrecognizedVisible &&
+    final showViewfinder = !_hasBlockingModal &&
         _cameraState.status != DishCameraStatus.permissionDenied &&
         _cameraState.status != DishCameraStatus.error &&
         _cameraState.status != DishCameraStatus.initializing;
@@ -581,7 +1016,7 @@ class _DishRecognitionScanScreenState
         ),
 
         // Tombol "Ambil Gambar" di Bawah Tengah Area Kamera
-        if (!_isUnrecognizedVisible &&
+        if (!_hasBlockingModal &&
             _cameraState.status != DishCameraStatus.permissionDenied)
           Positioned(
             left: 16,
@@ -717,6 +1152,15 @@ class _DishRecognitionScanScreenState
                               ),
                             ),
                           ),
+                        if (!_hasBlockingModal)
+                          for (final box in _liveBoxes)
+                            _buildBoundingBoxOverlay(
+                              box: box,
+                              canvasWidth: geometry.frameSize.width,
+                              canvasHeight: geometry.frameSize.height,
+                              sourceRenderSize: geometry.renderSize,
+                              isCompact: isShort || isMobile,
+                            ),
                       ],
                     ),
                   );
@@ -951,39 +1395,43 @@ class _DishRecognitionScanScreenState
                           boxWidth: boxWidth,
                           boxHeight: boxHeight,
                         ),
-                        for (final box in _currentBoxes)
-                          _buildBoundingBoxOverlay(
-                            box: box,
-                            canvasWidth: boxWidth,
-                            canvasHeight: boxHeight,
-                            isCompact: isShort || isMobile,
-                          ),
+                        if (_annotatedImageUrl == null ||
+                            _annotatedImageUrl!.isEmpty ||
+                            _annotatedLoadFailed)
+                          for (final box in _currentBoxes)
+                            _buildBoundingBoxOverlay(
+                              box: box,
+                              canvasWidth: boxWidth,
+                              canvasHeight: boxHeight,
+                              isCompact: isShort || isMobile,
+                            ),
                       ],
                     ),
                   ),
                 ),
 
                 // Dua Tombol Aksi di Tepi Bawah Frame ("Ambil Gambar" & "Gambar Berikutnya ->")
-                Positioned(
-                  bottom: isShort ? -18 : -22,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: constraints.maxWidth - 16,
-                    ),
-                    child: Wrap(
-                      spacing: isShort ? 8 : 12,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        _buildCaptureButton(
-                          isShort: isShort || isMobile,
-                          isBusy: _isCapturing,
-                        ),
-                        _buildNextCaptureButton(isShort: isShort || isMobile),
-                      ],
+                if (!_hasBlockingModal)
+                  Positioned(
+                    bottom: isShort ? -18 : -22,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth - 16,
+                      ),
+                      child: Wrap(
+                        spacing: isShort ? 8 : 12,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          _buildCaptureButton(
+                            isShort: isShort || isMobile,
+                            isBusy: _isCapturing,
+                          ),
+                          _buildNextCaptureButton(isShort: isShort || isMobile),
+                        ],
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -997,7 +1445,9 @@ class _DishRecognitionScanScreenState
     required double boxHeight,
   }) {
     final annotatedUrl = _annotatedImageUrl;
-    if (annotatedUrl != null && annotatedUrl.isNotEmpty) {
+    if (annotatedUrl != null &&
+        annotatedUrl.isNotEmpty &&
+        !_annotatedLoadFailed) {
       return Container(
         color: const Color(0xFF1F2937),
         child: Image.network(
@@ -1018,8 +1468,16 @@ class _DishRecognitionScanScreenState
               ],
             );
           },
-          errorBuilder: (context, error, stackTrace) =>
-              _buildLocalOrFallbackPhoto(boxHeight: boxHeight),
+          errorBuilder: (context, error, stackTrace) {
+            if (!_annotatedLoadFailed && mounted) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && !_annotatedLoadFailed) {
+                  setState(() => _annotatedLoadFailed = true);
+                }
+              });
+            }
+            return _buildLocalOrFallbackPhoto(boxHeight: boxHeight);
+          },
         ),
       );
     }
@@ -1116,13 +1574,32 @@ class _DishRecognitionScanScreenState
     required DishDetectedBox box,
     required double canvasWidth,
     required double canvasHeight,
+    Size? sourceRenderSize,
     required bool isCompact,
   }) {
-    final left = box.normalizedRect.left * canvasWidth;
-    final top = box.normalizedRect.top * canvasHeight;
-    final width = (box.normalizedRect.width * canvasWidth).clamp(90.0, canvasWidth);
-    final height = (box.normalizedRect.height * canvasHeight).clamp(50.0, canvasHeight);
+    final useRenderSpace =
+        box.isFromServerCoordinates && sourceRenderSize != null;
+    final refW = useRenderSpace ? sourceRenderSize.width : canvasWidth;
+    final refH = useRenderSpace ? sourceRenderSize.height : canvasHeight;
+    final cropX = useRenderSpace ? (refW - canvasWidth) / 2 : 0.0;
+    final cropY = useRenderSpace ? (refH - canvasHeight) / 2 : 0.0;
+
+    final minW = math.min(132.0, canvasWidth);
+    final minH = math.min(52.0, canvasHeight);
+    final width = (box.normalizedRect.width * refW)
+        .clamp(minW, canvasWidth)
+        .toDouble();
+    final height = (box.normalizedRect.height * refH)
+        .clamp(minH, canvasHeight)
+        .toDouble();
+    final left = (box.normalizedRect.left * refW - cropX)
+        .clamp(0.0, math.max(0.0, canvasWidth - width))
+        .toDouble();
+    final top = (box.normalizedRect.top * refH - cropY)
+        .clamp(0.0, math.max(0.0, canvasHeight - height))
+        .toDouble();
     final priceText = AppFormatters.formatRupiah(box.price);
+    final horizPad = isCompact || width < 145 ? 5.0 : 8.0;
 
     return Positioned(
       left: left,
@@ -1142,7 +1619,7 @@ class _DishRecognitionScanScreenState
             width: double.infinity,
             color: const Color(0xFF5247A1),
             padding: EdgeInsets.symmetric(
-              horizontal: isCompact ? 5 : 8,
+              horizontal: horizPad,
               vertical: isCompact ? 3 : 4,
             ),
             child: Row(
@@ -1150,7 +1627,7 @@ class _DishRecognitionScanScreenState
               children: [
                 Expanded(
                   child: Text(
-                    box.label,
+                    box.qty > 1 ? '${box.label} (x${box.qty})' : box.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1161,14 +1638,24 @@ class _DishRecognitionScanScreenState
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  priceText,
-                  style: TextStyle(
-                    fontFamily: 'Open Sans',
-                    fontWeight: FontWeight.w700,
-                    fontSize: isCompact ? 9.5 : 11,
-                    color: Colors.white,
+                const SizedBox(width: 4),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: math.max(0.0, (width - horizPad * 2 - 12) * 0.48),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      priceText,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontFamily: 'Open Sans',
+                        fontWeight: FontWeight.w700,
+                        fontSize: isCompact ? 9.5 : 11,
+                        color: Colors.white,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -1179,60 +1666,82 @@ class _DishRecognitionScanScreenState
     );
   }
 
-  Widget _buildUnrecognizedOverlay({
+  Widget _buildStageAlertOverlay({
     required bool isMobile,
     required bool isShort,
   }) {
-    return Container(
-      color: Colors.black.withValues(alpha: 0.45),
-      padding: EdgeInsets.all(isShort ? 14 : 24),
-      child: Center(
-        child: SingleChildScrollView(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 380),
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: isMobile ? 20 : 28,
-                vertical: isShort ? 18 : 26,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.2),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
+    final isOutOfStock = !_isUnrecognizedVisible && _outOfStockWarnings.isNotEmpty;
+    final IconData iconData;
+    final Color iconColor;
+    final String title;
+    final String message;
+    final String actionLabel;
+    final VoidCallback onPrimaryAction;
+    final VoidCallback onBackdropTap;
+
+    if (isOutOfStock) {
+      iconData = Icons.inventory_2_outlined;
+      iconColor = const Color(0xFFDC2626);
+      title = 'Stok Menu Habis';
+      message =
+          'Menu berikut tidak dapat diproses karena stok habis atau kurang: '
+          '${_outOfStockWarnings.join(', ')}. Silakan ganti menu atau hapus item.';
+      actionLabel = 'Scan Ulang';
+      onPrimaryAction = _isCapturedView
+          ? _retakeCurrentCapture
+          : _resetToLiveScanState;
+      onBackdropTap = () => setState(() => _outOfStockWarnings = const []);
+    } else {
+      iconData = Icons.warning_amber_rounded;
+      iconColor = const Color(0xFF5247A1);
+      title = 'Menu tidak terdeteksi';
+      message =
+          'Makanan berhasil terdeteksi, namun tidak sesuai dengan menu yang tersedia. Silakan periksa kembali.';
+      actionLabel = 'Pilih ulang kategori';
+      onPrimaryAction = () => _handleBackToCategory(context);
+      onBackdropTap = _dismissUnrecognizedModal;
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onBackdropTap,
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.45),
+        padding: EdgeInsets.all(isShort ? 14 : 24),
+        child: Center(
+          child: SingleChildScrollView(
+            child: GestureDetector(
+              onTap: () {},
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isMobile ? 22 : 30,
+                    vertical: isShort ? 20 : 28,
                   ),
-                ],
-              ),
-              child: Stack(
-                children: [
-                  Positioned(
-                    top: -6,
-                    right: -6,
-                    child: IconButton(
-                      onPressed: _dismissUnrecognizedModal,
-                      tooltip: 'Tutup Peringatan',
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        size: 20,
-                        color: Color(0xFF9CA3AF),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.2),
+                        blurRadius: 20,
+                        offset: const Offset(0, 8),
                       ),
-                    ),
+                    ],
                   ),
-                  Column(
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Icon(
-                        Icons.warning_amber_rounded,
+                        iconData,
                         size: isShort ? 44 : 58,
-                        color: const Color(0xFF5247A1),
+                        color: iconColor,
                       ),
                       SizedBox(height: isShort ? 10 : 14),
                       Text(
-                        'Menu tidak terdeteksi',
+                        title,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontFamily: 'Open Sans',
@@ -1243,7 +1752,7 @@ class _DishRecognitionScanScreenState
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Makanan berhasil terdeteksi, namun tidak sesuai dengan menu yang tersedia. Silakan periksa kembali.',
+                        message,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontFamily: 'Open Sans',
@@ -1254,33 +1763,67 @@ class _DishRecognitionScanScreenState
                         ),
                       ),
                       SizedBox(height: isShort ? 14 : 20),
-                      ElevatedButton(
-                        onPressed: () => _handleBackToCategory(context),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF5247A1),
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 22,
-                            vertical: 12,
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          ElevatedButton(
+                            onPressed: onPrimaryAction,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF5247A1),
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 22,
+                                vertical: 12,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            child: Text(
+                              actionLabel,
+                              style: const TextStyle(
+                                fontFamily: 'Open Sans',
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13.5,
+                                color: Colors.white,
+                              ),
+                            ),
                           ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        child: const Text(
-                          'Pilih ulang kategori',
-                          style: TextStyle(
-                            fontFamily: 'Open Sans',
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13.5,
-                            color: Colors.white,
-                          ),
-                        ),
+                          if (isOutOfStock)
+                            OutlinedButton(
+                              onPressed: onBackdropTap,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF5247A1),
+                                side: const BorderSide(
+                                  color: Color(0xFF5247A1),
+                                  width: 1.2,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 12,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              child: const Text(
+                                'Tutup',
+                                style: TextStyle(
+                                  fontFamily: 'Open Sans',
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13.5,
+                                  color: Color(0xFF5247A1),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -1376,6 +1919,7 @@ class _DishRecognitionScanScreenState
     required bool isShort,
     required bool compactVertical,
   }) {
+    final displayLines = _effectiveOrderLines;
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1410,7 +1954,7 @@ class _DishRecognitionScanScreenState
             ),
           ),
           const Divider(height: 1, thickness: 1, color: Color(0xFFF3F4F6)),
-          if (_orderLines.isEmpty)
+          if (displayLines.isEmpty)
             Expanded(
               child: Center(
                 child: SingleChildScrollView(
@@ -1472,12 +2016,12 @@ class _DishRecognitionScanScreenState
                   horizontal: 16,
                   vertical: compactVertical ? 10 : 14,
                 ),
-                itemCount: _orderLines.length,
+                itemCount: displayLines.length,
                 separatorBuilder: (_, _) =>
                     SizedBox(height: compactVertical ? 8 : 10),
                 itemBuilder: (context, index) {
                   return _buildOrderLineCard(
-                    line: _orderLines[index],
+                    line: displayLines[index],
                     compact: compactVertical,
                     onRemove: () => _removeOrderLine(index),
                   );
@@ -1501,6 +2045,8 @@ class _DishRecognitionScanScreenState
     final title = line.qty > 1
         ? '${line.product.name} (x${line.qty})'
         : line.product.name;
+    final hasStockIssue =
+        line.product.isOutOfStock || line.qty > line.product.stock;
 
     return Container(
       padding: EdgeInsets.symmetric(
@@ -1508,9 +2054,13 @@ class _DishRecognitionScanScreenState
         vertical: compact ? 8 : 10,
       ),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: hasStockIssue ? const Color(0xFFFEF2F2) : Colors.white,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        border: Border.all(
+          color: hasStockIssue
+              ? const Color(0xFFFCA5A5)
+              : const Color(0xFFE5E7EB),
+        ),
       ),
       child: Row(
         children: [
@@ -1567,6 +2117,30 @@ class _DishRecognitionScanScreenState
                     color: const Color(0xFF4B5563),
                   ),
                 ),
+                if (hasStockIssue) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEE2E2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      line.product.isOutOfStock
+                          ? 'Stok Habis'
+                          : 'Sisa stok ${line.product.stock}',
+                      style: const TextStyle(
+                        fontFamily: 'Open Sans',
+                        fontWeight: FontWeight.w700,
+                        fontSize: 10.5,
+                        color: Color(0xFFDC2626),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

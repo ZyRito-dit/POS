@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -7,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pos_apps_umkm/core/constants/app_constants.dart';
 import 'package:pos_apps_umkm/core/errors/app_failure.dart';
 import 'package:pos_apps_umkm/core/network/dio_provider.dart';
+import 'package:pos_apps_umkm/core/utils/camera_frame_encoder.dart';
+import 'package:pos_apps_umkm/core/utils/live_scene_change_detector.dart';
 import 'package:pos_apps_umkm/data/repositories/dish_recognition_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
@@ -398,6 +401,523 @@ void main() {
         expect(callCount, 2);
         expect(adapter.lastOptions?.headers['Authorization'], 'Bearer fresh_token');
         expect(result?.effectiveLines.single.product.name, 'Es Teh Manis');
+      },
+    );
+
+    test(
+      'maps server bbox coordinates when present and synthesizes display bounding boxes when omitted',
+      () async {
+        final adapter = _RecordingMultipartAdapter((options) {
+          return ResponseBody.fromString(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'image_width': 1000,
+                'image_height': 500,
+                'items': [
+                  {
+                    'product_id': 1,
+                    'sku': 'A',
+                    'name': 'Nasi Putih',
+                    'price': 10000,
+                    'quantity': 1,
+                    'subtotal': 10000,
+                    'confidence': 0.92,
+                    'bbox': [100, 50, 500, 450],
+                  },
+                  {
+                    'product_id': 2,
+                    'sku': 'B',
+                    'name': 'Ayam Bakar',
+                    'price': 25000,
+                    'quantity': 2,
+                    'subtotal': 50000,
+                    'confidence': 0.89,
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+
+        final dio = Dio(BaseOptions(baseUrl: AppConstants.apiBaseUrl))
+          ..httpClientAdapter = adapter;
+        final (result, failure) = await DishRecognitionRepositoryImpl(dio).recognize(
+          imageBytes: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
+          category: DishRecognitionCategory.satuan,
+        );
+
+        expect(failure, isNull);
+        expect(result, isNotNull);
+        expect(result!.boxes.length, 2);
+
+        final firstBox = result.boxes[0];
+        expect(firstBox.isFromServerCoordinates, isTrue);
+        expect(firstBox.normalizedRect.left, closeTo(0.1, 0.001));
+        expect(firstBox.normalizedRect.top, closeTo(0.1, 0.001));
+        expect(firstBox.normalizedRect.right, closeTo(0.5, 0.001));
+        expect(firstBox.normalizedRect.bottom, closeTo(0.9, 0.001));
+
+        final secondBox = result.boxes[1];
+        expect(secondBox.isFromServerCoordinates, isFalse);
+        expect(secondBox.qty, 2);
+      },
+    );
+
+    test(
+      'preserves duplicate detection bounding boxes while merging cart lines, matches by SKU fallback, and keeps track_stock=false orderable',
+      () async {
+        final adapter = _RecordingMultipartAdapter((options) {
+          return ResponseBody.fromString(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'items': [
+                  {
+                    'product_id': 0,
+                    'sku': 'PKT-01',
+                    'name': 'Paket Hemat Ayam',
+                    'price': 35000,
+                    'quantity': 1,
+                    'subtotal': 35000,
+                    'confidence': 0.94,
+                    'current_stock': 0,
+                    'track_stock': false,
+                    'bbox': [0.05, 0.1, 0.45, 0.8],
+                  },
+                  {
+                    'product_id': 101,
+                    'sku': 'PKT-01',
+                    'name': 'Paket Hemat Ayam',
+                    'price': 35000,
+                    'quantity': 1,
+                    'subtotal': 35000,
+                    'confidence': 0.97,
+                    'current_stock': 0,
+                    'track_stock': false,
+                    'bbox': [0.55, 0.1, 0.95, 0.8],
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+
+        const catalog = [
+          PosProduct(
+            id: 101,
+            sku: 'PKT-01',
+            name: 'Paket Hemat Ayam',
+            basePrice: 35000,
+            categoryId: 5,
+            categoryName: 'Paket Hemat',
+            stock: 0,
+            description: 'Ayam + Nasi + Es Teh',
+            packagingInfo: 'Box',
+            imageUrl: '',
+          ),
+        ];
+
+        final dio = Dio(BaseOptions(baseUrl: AppConstants.apiBaseUrl))
+          ..httpClientAdapter = adapter;
+        final (result, failure) = await DishRecognitionRepositoryImpl(dio).recognize(
+          imageBytes: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
+          category: DishRecognitionCategory.paket,
+          catalogProducts: catalog,
+        );
+
+        expect(failure, isNull);
+        expect(result, isNotNull);
+        expect(result!.boxes.length, 2);
+        expect(result.effectiveLines.length, 1);
+        final line = result.effectiveLines.single;
+        expect(line.product.id, 101);
+        expect(line.product.isOutOfStock, isFalse);
+        expect(line.qty, 2);
+        expect(line.subtotal, 70000);
+        expect(line.confidence, 0.97);
+      },
+    );
+
+    test(
+      'preserves catalog stock when server omits current_stock and flags isOutOfStock when current_stock is 0 with track_stock=true',
+      () async {
+        final adapter = _RecordingMultipartAdapter((options) {
+          return ResponseBody.fromString(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'items': [
+                  {
+                    'product_id': 10,
+                    'sku': 'NS-01',
+                    'name': 'Nasi Putih',
+                    'price': 10000,
+                    'quantity': 1,
+                    'subtotal': 10000,
+                  },
+                  {
+                    'product_id': 20,
+                    'sku': 'AYM-01',
+                    'name': 'Ayam Bakar',
+                    'price': 25000,
+                    'quantity': 1,
+                    'subtotal': 25000,
+                    'current_stock': 0,
+                    'track_stock': true,
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+
+        const catalog = [
+          PosProduct(
+            id: 10,
+            sku: 'NS-01',
+            name: 'Nasi Putih',
+            basePrice: 10000,
+            categoryId: 1,
+            categoryName: 'Makanan',
+            stock: 40,
+            description: 'Nasi putih',
+            packagingInfo: 'Piring',
+            imageUrl: '',
+          ),
+        ];
+
+        final dio = Dio(BaseOptions(baseUrl: AppConstants.apiBaseUrl))
+          ..httpClientAdapter = adapter;
+        final (result, failure) = await DishRecognitionRepositoryImpl(dio).recognize(
+          imageBytes: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
+          category: DishRecognitionCategory.satuan,
+          catalogProducts: catalog,
+        );
+
+        expect(failure, isNull);
+        expect(result!.effectiveLines.length, 2);
+        expect(result.effectiveLines[0].product.stock, 40);
+        expect(result.effectiveLines[0].product.isOutOfStock, isFalse);
+        expect(result.effectiveLines[1].product.stock, 0);
+        expect(result.effectiveLines[1].product.isOutOfStock, isTrue);
+      },
+    );
+  });
+
+  group('CameraFrameEncoder PNG Conversion', () {
+    test(
+      'encodes BGRA8888, YUV420, and NV21 camera frames into valid decodable PNG bytes',
+      () async {
+        // 1. BGRA8888 (iOS)
+        final bgraBytes = Uint8List.fromList([
+          for (var i = 0; i < 8 * 6; i++) ...[30, 120, 220, 255],
+        ]);
+        final bgraPng = CameraFrameEncoder.encodePayloadToPngSync(
+          CameraFramePayload(
+            width: 8,
+            height: 6,
+            format: CameraFramePixelFormat.bgra8888,
+            planes: [bgraBytes],
+            bytesPerRow: const [8 * 4],
+            bytesPerPixel: const [4],
+          ),
+        );
+        expect(bgraPng, isNotNull);
+        final bgraCodec = await ui.instantiateImageCodec(bgraPng!);
+        final bgraFrame = await bgraCodec.getNextFrame();
+        expect(bgraFrame.image.width, 8);
+        expect(bgraFrame.image.height, 6);
+
+        // 2. YUV420 (Android 3-plane)
+        final yuvPng = CameraFrameEncoder.encodePayloadToPngSync(
+          CameraFramePayload(
+            width: 8,
+            height: 6,
+            format: CameraFramePixelFormat.yuv420,
+            planes: [
+              Uint8List(8 * 6)..fillRange(0, 8 * 6, 180),
+              Uint8List(4 * 3)..fillRange(0, 4 * 3, 100),
+              Uint8List(4 * 3)..fillRange(0, 4 * 3, 160),
+            ],
+            bytesPerRow: const [8, 4, 4],
+            bytesPerPixel: const [1, 1, 1],
+          ),
+        );
+        expect(yuvPng, isNotNull);
+        final yuvCodec = await ui.instantiateImageCodec(yuvPng!);
+        final yuvFrame = await yuvCodec.getNextFrame();
+        expect(yuvFrame.image.width, 8);
+        expect(yuvFrame.image.height, 6);
+
+        // 3. NV21 (Android semi-planar)
+        final nv21Png = CameraFrameEncoder.encodePayloadToPngSync(
+          CameraFramePayload(
+            width: 8,
+            height: 6,
+            format: CameraFramePixelFormat.nv21,
+            planes: [
+              Uint8List(8 * 6)..fillRange(0, 8 * 6, 150),
+              Uint8List(8 * 3)..fillRange(0, 8 * 3, 128),
+            ],
+            bytesPerRow: const [8, 8],
+            bytesPerPixel: const [1, 2],
+          ),
+        );
+        expect(nv21Png, isNotNull);
+        final nv21Codec = await ui.instantiateImageCodec(nv21Png!);
+        final nv21Frame = await nv21Codec.getNextFrame();
+        expect(nv21Frame.image.width, 8);
+        expect(nv21Frame.image.height, 6);
+      },
+    );
+  });
+
+  group('LiveSceneChangeDetector (Pattern 2 Motion + Settle Trigger)', () {
+    SceneLumaSignature buildSignature({
+      int baseLuma = 60,
+      bool leftDish = false,
+      bool rightDish = false,
+      bool handWave = false,
+    }) {
+      const width = 48;
+      const height = 36;
+      final bytes = Uint8List(width * height)
+        ..fillRange(0, width * height, baseLuma);
+
+      void fillRect(int x0, int y0, int x1, int y1, int luma) {
+        for (var y = y0; y < y1; y++) {
+          for (var x = x0; x < x1; x++) {
+            bytes[y * width + x] = luma;
+          }
+        }
+      }
+
+      if (leftDish) {
+        fillRect(10, 10, 20, 26, (baseLuma + 120).clamp(0, 255));
+      }
+      if (rightDish) {
+        fillRect(28, 10, 38, 26, (baseLuma + 125).clamp(0, 255));
+      }
+      if (handWave) {
+        fillRect(14, 8, 34, 28, (baseLuma + 140).clamp(0, 255));
+      }
+
+      return SceneLumaSignature.fromGrayscaleBytes(
+        bytes: bytes,
+        width: width,
+        height: height,
+        bytesPerRow: width,
+      );
+    }
+
+    test(
+      'waits for scene stillness, fires once per stable change, and stays idle for stationary trays',
+      () {
+        final detector = LiveSceneChangeDetector(
+          settleDuration: const Duration(milliseconds: 450),
+          minScanInterval: const Duration(milliseconds: 1200),
+          failureRetryInterval: const Duration(milliseconds: 3000),
+        );
+        final sigDishA = buildSignature(leftDish: true);
+        final sigDishAB = buildSignature(leftDish: true, rightDish: true);
+        final sigWave = buildSignature(handWave: true);
+
+        final t0 = DateTime(2026, 11, 30, 9, 0, 0);
+
+        // Initial scene starts settling; does not fire before settleDuration
+        final d0 = detector.evaluate(sigDishA, now: t0);
+        expect(d0.shouldScan, isFalse);
+        expect(d0.phase, SceneTriggerPhase.settling);
+
+        final dShort = detector.evaluate(
+          sigDishA,
+          now: t0.add(const Duration(milliseconds: 300)),
+        );
+        expect(dShort.shouldScan, isFalse);
+        expect(dShort.phase, SceneTriggerPhase.settling);
+
+        // Fires once after 450ms stillness
+        final dReady = detector.evaluate(
+          sigDishA,
+          now: t0.add(const Duration(milliseconds: 460)),
+        );
+        expect(dReady.shouldScan, isTrue);
+        detector.markScanSucceeded(sigDishA);
+
+        // Stationary frames (even seconds later) emit 0 scans and stay idle
+        for (var sec = 1; sec <= 5; sec++) {
+          final idleDecision = detector.evaluate(
+            sigDishA,
+            now: t0.add(Duration(seconds: sec)),
+          );
+          expect(idleDecision.shouldScan, isFalse);
+          expect(idleDecision.phase, SceneTriggerPhase.idle);
+        }
+
+        // Uniform ambient exposure shift (+40 luma everywhere) does not falsely retrigger
+        final sigDishABrighter = buildSignature(baseLuma: 100, leftDish: true);
+        final brighterDecision = detector.evaluate(
+          sigDishABrighter,
+          now: t0.add(const Duration(seconds: 6)),
+        );
+        expect(brighterDecision.shouldScan, isFalse);
+        expect(brighterDecision.phase, SceneTriggerPhase.idle);
+
+        // Hand waves across existing tray, then withdraws without changing the committed tray
+        final waveStart = t0.add(const Duration(seconds: 7));
+        final dWave = detector.evaluate(sigWave, now: waveStart);
+        expect(dWave.shouldScan, isFalse);
+        expect(dWave.phase, SceneTriggerPhase.settling);
+
+        // Motion just ended when returning to sigDishA; waits 450ms stillness then cancels to idle
+        final dWaveWithdraw = detector.evaluate(
+          sigDishA,
+          now: waveStart.add(const Duration(milliseconds: 100)),
+        );
+        expect(dWaveWithdraw.shouldScan, isFalse);
+        expect(dWaveWithdraw.phase, SceneTriggerPhase.settling);
+
+        final dWaveCancelled = detector.evaluate(
+          sigDishA,
+          now: waveStart.add(const Duration(milliseconds: 560)),
+        );
+        expect(dWaveCancelled.shouldScan, isFalse);
+        expect(dWaveCancelled.phase, SceneTriggerPhase.idle);
+
+        // Localized second dish added beside existing dish -> settles 450ms -> fires once!
+        final addStart = t0.add(const Duration(seconds: 8));
+        expect(detector.evaluate(sigDishAB, now: addStart).shouldScan, isFalse);
+        expect(
+          detector
+              .evaluate(
+                sigDishAB,
+                now: addStart.add(const Duration(milliseconds: 300)),
+              )
+              .shouldScan,
+          isFalse,
+        );
+        final addReady = detector.evaluate(
+          sigDishAB,
+          now: addStart.add(const Duration(milliseconds: 460)),
+        );
+        expect(addReady.shouldScan, isTrue);
+        detector.markScanSucceeded(sigDishAB);
+
+        expect(
+          detector
+              .evaluate(
+                sigDishAB,
+                now: addStart.add(const Duration(seconds: 2)),
+              )
+              .shouldScan,
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'enforces minScanInterval, failure backoff, in-flight lock, and reset',
+      () {
+        final detector = LiveSceneChangeDetector(
+          settleDuration: const Duration(milliseconds: 450),
+          minScanInterval: const Duration(milliseconds: 1200),
+          failureRetryInterval: const Duration(milliseconds: 3000),
+        );
+        final sigEmpty = buildSignature();
+        final sigDishA = buildSignature(leftDish: true);
+        final sigDishB = buildSignature(rightDish: true);
+        final t0 = DateTime(2026, 11, 30, 9, 5, 0);
+
+        // Initial scan triggers and fails at t0 + 460ms
+        expect(detector.evaluate(sigEmpty, now: t0).shouldScan, isFalse);
+        final tFirstAttempt = t0.add(const Duration(milliseconds: 460));
+        expect(
+          detector.evaluate(sigEmpty, now: tFirstAttempt).shouldScan,
+          isTrue,
+        );
+        detector.markScanFailed(tFirstAttempt);
+
+        // Failure retry backoff suppresses immediate retry with same scene
+        expect(
+          detector
+              .evaluate(
+                sigEmpty,
+                now: tFirstAttempt.add(const Duration(milliseconds: 1500)),
+              )
+              .shouldScan,
+          isFalse,
+        );
+
+        // After failureRetryInterval (3000ms), retry is allowed
+        final tRetry = tFirstAttempt.add(const Duration(milliseconds: 3100));
+        expect(detector.evaluate(sigEmpty, now: tRetry).shouldScan, isTrue);
+        detector.markScanSucceeded(sigEmpty);
+
+        // Swap to dish A settled after 460ms, still inside 1200ms minScanInterval
+        final tSwap = tRetry.add(const Duration(milliseconds: 200));
+        expect(detector.evaluate(sigDishA, now: tSwap).shouldScan, isFalse);
+        final tSwapSettledTooSoon = tSwap.add(const Duration(milliseconds: 500));
+        expect(
+          detector.evaluate(sigDishA, now: tSwapSettledTooSoon).shouldScan,
+          isFalse,
+        );
+
+        // In-flight guard suppresses trigger even after cooldown expires
+        final tCooldownDone = tRetry.add(const Duration(milliseconds: 1250));
+        expect(
+          detector
+              .evaluate(sigDishA, now: tCooldownDone, isScanInFlight: true)
+              .shouldScan,
+          isFalse,
+        );
+        expect(
+          detector
+              .evaluate(sigDishA, now: tCooldownDone, isScanInFlight: false)
+              .shouldScan,
+          isTrue,
+        );
+        detector.markScanSucceeded(sigDishA);
+
+        // Tray lifted -> returns to empty scene -> triggers once after cooldown + settle
+        final tLift = tCooldownDone.add(const Duration(milliseconds: 1300));
+        expect(detector.evaluate(sigEmpty, now: tLift).shouldScan, isFalse);
+        expect(
+          detector
+              .evaluate(
+                sigEmpty,
+                now: tLift.add(const Duration(milliseconds: 460)),
+              )
+              .shouldScan,
+          isTrue,
+        );
+        detector.markScanSucceeded(sigEmpty);
+
+        // reset() clears committed baseline so an identical scene can re-scan cleanly
+        detector.reset();
+        final tReset = tLift.add(const Duration(seconds: 2));
+        expect(detector.evaluate(sigDishB, now: tReset).shouldScan, isFalse);
+        expect(
+          detector
+              .evaluate(
+                sigDishB,
+                now: tReset.add(const Duration(milliseconds: 460)),
+              )
+              .shouldScan,
+          isTrue,
+        );
       },
     );
   });
