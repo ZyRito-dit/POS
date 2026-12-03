@@ -920,5 +920,118 @@ void main() {
         );
       },
     );
+
+    test(
+      'maps updated RecognizeCartResult detections array (pixel bbox, polygon fallback, recognized=false) using uploaded image dimensions',
+      () async {
+        // Minimal PNG header declaring 1000x500 dimensions
+        final png1000x500 = Uint8List.fromList([
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x03, 0xE8, // width = 1000
+          0x00, 0x00, 0x01, 0xF4, // height = 500
+        ]);
+
+        final adapter = _RecordingMultipartAdapter((options) {
+          return ResponseBody.fromString(
+            jsonEncode({
+              'success': true,
+              'message': 'OK',
+              'data': {
+                'annotated_image_url': 'http://157.20.32.181:8006/out.jpg',
+                'grand_total': 20000,
+                'total_items': 2,
+                'unrecognized_count': 0,
+                'items': [
+                  {
+                    'product_id': 12,
+                    'sku': 'DR-NASI',
+                    'name': 'Nasi Putih',
+                    'price': 10000,
+                    'quantity': 2,
+                    'subtotal': 20000,
+                    'confidence': 0.94,
+                    'current_stock': 15,
+                    'track_stock': true,
+                  },
+                ],
+                'detections': [
+                  {
+                    'bbox': [100, 50, 300, 250],
+                    'confidence': 0.94,
+                    'detection_score': 0.96,
+                    'name': 'Nasi Putih',
+                    'product_id': 12,
+                    'recognized': true,
+                    'sku': 'DR-NASI',
+                  },
+                  {
+                    'polygon': [
+                      [500, 100],
+                      [800, 100],
+                      [800, 400],
+                      [500, 400],
+                    ],
+                    'confidence': 0.89,
+                    'detection_score': 0.92,
+                    'name': 'Nasi Putih',
+                    'product_id': 12,
+                    'recognized': true,
+                    'sku': 'DR-NASI',
+                  },
+                  {
+                    'bbox': [850, 350, 950, 450],
+                    'confidence': 0.0,
+                    'detection_score': 0.78,
+                    'name': '',
+                    'product_id': 0,
+                    'recognized': false,
+                    'sku': '',
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+        final dio = Dio(BaseOptions(baseUrl: 'https://pos.example.com/api/v1'))
+          ..httpClientAdapter = adapter;
+
+        final (result, failure) = await DishRecognitionRepositoryImpl(dio)
+            .recognize(
+          imageBytes: png1000x500,
+          fileName: 'tray.png',
+          category: DishRecognitionCategory.satuan,
+        );
+
+        expect(failure, isNull);
+        expect(result, isNotNull);
+        expect(result!.isRecognized, isTrue);
+        expect(result.items, hasLength(1));
+        expect(result.items.first.qty, 2);
+        expect(result.items.first.product.stock, 15);
+        expect(result.unrecognizedCount, 1);
+
+        // Two recognized detections yield 2 distinct bounding boxes normalized against 1000x500
+        expect(result.boxes, hasLength(2));
+        expect(result.boxes[0].isFromServerCoordinates, isTrue);
+        expect(result.boxes[0].qty, 1);
+        expect(result.boxes[0].normalizedRect.left, closeTo(0.1, 0.001));
+        expect(result.boxes[0].normalizedRect.top, closeTo(0.1, 0.001));
+        expect(result.boxes[0].normalizedRect.right, closeTo(0.3, 0.001));
+        expect(result.boxes[0].normalizedRect.bottom, closeTo(0.5, 0.001));
+
+        // Second detection falls back to polygon bounds normalized against 1000x500
+        expect(result.boxes[1].isFromServerCoordinates, isTrue);
+        expect(result.boxes[1].qty, 1);
+        expect(result.boxes[1].normalizedRect.left, closeTo(0.5, 0.001));
+        expect(result.boxes[1].normalizedRect.top, closeTo(0.2, 0.001));
+        expect(result.boxes[1].normalizedRect.right, closeTo(0.8, 0.001));
+        expect(result.boxes[1].normalizedRect.bottom, closeTo(0.8, 0.001));
+      },
+    );
   });
 }

@@ -38,12 +38,12 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
     }
 
     try {
-      final multipartFile = await _buildMultipartFile(
+      final preparedUpload = await _buildMultipartFile(
         imagePath: imagePath,
         imageBytes: imageBytes,
         fallbackFileName: fileName,
       );
-      if (multipartFile == null) {
+      if (preparedUpload == null) {
         return (
           null,
           const ValidationFailure(
@@ -53,7 +53,7 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
       }
 
       final fields = <String, dynamic>{
-        'file': multipartFile,
+        'file': preparedUpload.file,
         'type': category.apiType,
       };
       if (threshold != null) {
@@ -95,7 +95,11 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
       final payload = raw['data'] is Map<String, dynamic>
           ? raw['data'] as Map<String, dynamic>
           : raw;
-      final dto = RecognizeCartResultDto.fromJson(payload);
+      final dto = RecognizeCartResultDto.fromJson(
+        payload,
+        fallbackImageWidth: preparedUpload.imageWidth,
+        fallbackImageHeight: preparedUpload.imageHeight,
+      );
       final entity = dto.toEntity(
         catalogProducts: catalogProducts,
         category: category,
@@ -115,17 +119,23 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
     }
   }
 
-  Future<MultipartFile?> _buildMultipartFile({
+  Future<({MultipartFile file, double? imageWidth, double? imageHeight})?>
+      _buildMultipartFile({
     String? imagePath,
     Uint8List? imageBytes,
     required String fallbackFileName,
   }) async {
     if (imageBytes != null && imageBytes.isNotEmpty) {
       final safeName = _sanitizeFileName(fallbackFileName);
-      return MultipartFile.fromBytes(
-        imageBytes,
-        filename: safeName,
-        contentType: _resolveImageMediaType(safeName),
+      final dims = _extractImageDimensions(imageBytes);
+      return (
+        file: MultipartFile.fromBytes(
+          imageBytes,
+          filename: safeName,
+          contentType: _resolveImageMediaType(safeName),
+        ),
+        imageWidth: dims?.$1,
+        imageHeight: dims?.$2,
       );
     }
 
@@ -144,11 +154,78 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
           ? file.uri.pathSegments.last
           : fallbackFileName,
     );
-    return MultipartFile.fromFile(
-      file.path,
-      filename: resolvedName,
-      contentType: _resolveImageMediaType(resolvedName),
+    final headerDims = await _readFileImageDimensions(file);
+    return (
+      file: await MultipartFile.fromFile(
+        file.path,
+        filename: resolvedName,
+        contentType: _resolveImageMediaType(resolvedName),
+      ),
+      imageWidth: headerDims?.$1,
+      imageHeight: headerDims?.$2,
     );
+  }
+
+  Future<(double, double)?> _readFileImageDimensions(File file) async {
+    try {
+      final raf = await file.open();
+      try {
+        final header = await raf.read(65536);
+        return _extractImageDimensions(header);
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Membaca dimensi piksel (width, height) dari header PNG IHDR atau JPEG SOF
+  /// untuk menormalisasi koordinat `detections[].bbox` bila server mengirim piksel.
+  (double, double)? _extractImageDimensions(Uint8List bytes) {
+    // PNG signature (8 bytes) + IHDR chunk (width @ 16..19, height @ 20..23)
+    if (bytes.length >= 24 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      final w = (bytes[16] << 24) |
+          (bytes[17] << 16) |
+          (bytes[18] << 8) |
+          bytes[19];
+      final h = (bytes[20] << 24) |
+          (bytes[21] << 16) |
+          (bytes[22] << 8) |
+          bytes[23];
+      if (w > 0 && h > 0) return (w.toDouble(), h.toDouble());
+    }
+
+    // JPEG SOI (FF D8) -> scan marker segments until SOF0..SOF3/SOF5..SOF15
+    if (bytes.length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      var offset = 2;
+      while (offset + 3 < bytes.length) {
+        if (bytes[offset] != 0xFF) break;
+        final marker = bytes[offset + 1];
+        if (marker == 0xD9 || marker == 0xDA) break; // EOI / SOS
+        if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) {
+          offset += 2;
+          continue;
+        }
+        final segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
+        if (segLen < 2 || offset + 2 + segLen > bytes.length) break;
+        final isSof = (marker >= 0xC0 && marker <= 0xCF) &&
+            marker != 0xC4 &&
+            marker != 0xC8 &&
+            marker != 0xCC;
+        if (isSof && segLen >= 7 && offset + 8 < bytes.length) {
+          final h = (bytes[offset + 5] << 8) | bytes[offset + 6];
+          final w = (bytes[offset + 7] << 8) | bytes[offset + 8];
+          if (w > 0 && h > 0) return (w.toDouble(), h.toDouble());
+        }
+        offset += 2 + segLen;
+      }
+    }
+    return null;
   }
 
   String _sanitizeFileName(String rawName) {

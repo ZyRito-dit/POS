@@ -216,6 +216,100 @@ class RecognizeCartItemDto extends Equatable {
       ];
 }
 
+/// DTO satu objek deteksi spasial pada foto dari `POST /api/v1/pos/recognize`
+/// (`#/definitions/service.RecognizeDetection`).
+class RecognizeDetectionDto extends Equatable {
+  final int productId;
+  final String sku;
+  final String name;
+  final bool recognized;
+  final double confidence;
+  final double detectionScore;
+  final Rect? normalizedBbox;
+
+  const RecognizeDetectionDto({
+    required this.productId,
+    required this.sku,
+    required this.name,
+    required this.recognized,
+    required this.confidence,
+    required this.detectionScore,
+    this.normalizedBbox,
+  });
+
+  factory RecognizeDetectionDto.fromJson(
+    Map<String, dynamic> json, {
+    double? imageWidth,
+    double? imageHeight,
+  }) {
+    final detImgW = (json['image_width'] as num?)?.toDouble() ?? imageWidth;
+    final detImgH = (json['image_height'] as num?)?.toDouble() ?? imageHeight;
+    final rawBbox =
+        json['bbox'] ?? json['bounding_box'] ?? json['box'] ?? json['rect'];
+    final parsedBbox = RecognizeCartItemDto._parseNormalizedBbox(
+          rawBbox,
+          imageWidth: detImgW,
+          imageHeight: detImgH,
+        ) ??
+        _parsePolygonBounds(
+          json['polygon'],
+          imageWidth: detImgW,
+          imageHeight: detImgH,
+        );
+
+    return RecognizeDetectionDto(
+      productId: (json['product_id'] as num?)?.toInt() ?? 0,
+      sku: (json['sku'] as String?)?.trim() ?? '',
+      name: (json['name'] as String?)?.trim() ?? '',
+      recognized: json['recognized'] as bool? ?? false,
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      detectionScore: (json['detection_score'] as num?)?.toDouble() ?? 0.0,
+      normalizedBbox: parsedBbox,
+    );
+  }
+
+  static Rect? _parsePolygonBounds(
+    dynamic rawPolygon, {
+    double? imageWidth,
+    double? imageHeight,
+  }) {
+    if (rawPolygon is! List || rawPolygon.length < 2) return null;
+    double? minX;
+    double? minY;
+    double? maxX;
+    double? maxY;
+    for (final pt in rawPolygon) {
+      if (pt is! List || pt.length < 2) continue;
+      final x = (pt[0] as num?)?.toDouble();
+      final y = (pt[1] as num?)?.toDouble();
+      if (x == null || y == null || !x.isFinite || !y.isFinite) continue;
+      minX = minX == null ? x : math.min(minX, x);
+      minY = minY == null ? y : math.min(minY, y);
+      maxX = maxX == null ? x : math.max(maxX, x);
+      maxY = maxY == null ? y : math.max(maxY, y);
+    }
+    if (minX == null || minY == null || maxX == null || maxY == null) {
+      return null;
+    }
+    return RecognizeCartItemDto._parseNormalizedBbox(
+      [minX, minY, maxX, maxY],
+      imageWidth: imageWidth,
+      imageHeight: imageHeight,
+    );
+  }
+
+  @override
+  List<Object?> get props => [
+        productId,
+        sku,
+        name,
+        recognized,
+        confidence,
+        detectionScore,
+        normalizedBbox,
+      ];
+}
+
 /// DTO respons hasil pengenalan hidangan (`#/definitions/service.RecognizeCartResult`).
 class RecognizeCartResultDto extends Equatable {
   final String? annotatedImageUrl;
@@ -223,6 +317,7 @@ class RecognizeCartResultDto extends Equatable {
   final int totalItems;
   final int unrecognizedCount;
   final List<RecognizeCartItemDto> items;
+  final List<RecognizeDetectionDto> detections;
 
   const RecognizeCartResultDto({
     this.annotatedImageUrl,
@@ -230,12 +325,20 @@ class RecognizeCartResultDto extends Equatable {
     required this.totalItems,
     required this.unrecognizedCount,
     required this.items,
+    this.detections = const [],
   });
 
-  factory RecognizeCartResultDto.fromJson(Map<String, dynamic> json) {
+  factory RecognizeCartResultDto.fromJson(
+    Map<String, dynamic> json, {
+    double? fallbackImageWidth,
+    double? fallbackImageHeight,
+  }) {
     final rawItems = json['items'] as List? ?? const [];
-    final imageWidth = (json['image_width'] as num?)?.toDouble();
-    final imageHeight = (json['image_height'] as num?)?.toDouble();
+    final rawDetections = json['detections'] as List? ?? const [];
+    final imageWidth =
+        (json['image_width'] as num?)?.toDouble() ?? fallbackImageWidth;
+    final imageHeight =
+        (json['image_height'] as num?)?.toDouble() ?? fallbackImageHeight;
     return RecognizeCartResultDto(
       annotatedImageUrl: PosCatalogItemDto.normalizeImageUrl(
         json['annotated_image_url'] as String?,
@@ -247,6 +350,16 @@ class RecognizeCartResultDto extends Equatable {
           .whereType<Map<String, dynamic>>()
           .map(
             (e) => RecognizeCartItemDto.fromJson(
+              e,
+              imageWidth: imageWidth,
+              imageHeight: imageHeight,
+            ),
+          )
+          .toList(),
+      detections: rawDetections
+          .whereType<Map<String, dynamic>>()
+          .map(
+            (e) => RecognizeDetectionDto.fromJson(
               e,
               imageWidth: imageWidth,
               imageHeight: imageHeight,
@@ -285,20 +398,18 @@ class RecognizeCartResultDto extends Equatable {
         )
         .toList();
 
+    final unrecognizedDetections =
+        detections.where((d) => !d.recognized).length;
+    final effectiveUnrecognizedCount = unrecognizedCount > 0
+        ? unrecognizedCount
+        : unrecognizedDetections;
+
     if (rawLines.isEmpty) {
       return DishRecognitionResult.unrecognized(
         annotatedImageUrl: annotatedImageUrl,
-        unrecognizedCount: unrecognizedCount,
+        unrecognizedCount: effectiveUnrecognizedCount,
       );
     }
-
-    // Pertahankan seluruh koordinat deteksi individual untuk overlay bounding box,
-    // lalu gabungkan item duplikat pada daftar Detail Pesanan dan keranjang kasir.
-    final boxes = DishDetectedBox.buildDisplayBoxes(
-      lines: rawLines,
-      category: category,
-      serverBboxes: validItems.map((i) => i.normalizedBbox).toList(),
-    );
 
     final mergedMap = <String, DishOrderLine>{};
     for (final line in rawLines) {
@@ -323,6 +434,15 @@ class RecognizeCartResultDto extends Equatable {
     }
     final orderLines = mergedMap.values.toList();
 
+    // Gunakan koordinat spasial dari `detections` (API v1 terbaru) bila tersedia;
+    // jika belum ada, fallback ke koordinat item atau slot visual standar.
+    final boxes = _buildBoxesFromDetectionsOrItems(
+      orderLines: orderLines,
+      rawLines: rawLines,
+      validItems: validItems,
+      category: category,
+    );
+
     final computedTotalItems = totalItems > 0
         ? totalItems
         : orderLines.fold<int>(0, (sum, line) => sum + line.qty);
@@ -335,9 +455,105 @@ class RecognizeCartResultDto extends Equatable {
       items: orderLines,
       boxes: boxes,
       annotatedImageUrl: annotatedImageUrl,
-      unrecognizedCount: unrecognizedCount,
+      unrecognizedCount: effectiveUnrecognizedCount,
       totalItems: computedTotalItems,
       grandTotal: computedGrandTotal,
+    );
+  }
+
+  List<DishDetectedBox> _buildBoxesFromDetectionsOrItems({
+    required List<DishOrderLine> orderLines,
+    required List<DishOrderLine> rawLines,
+    required List<RecognizeCartItemDto> validItems,
+    required DishRecognitionCategory category,
+  }) {
+    final recognizedDetections = detections
+        .where(
+          (d) =>
+              d.recognized &&
+              (d.productId > 0 || d.sku.isNotEmpty || d.name.isNotEmpty),
+        )
+        .toList();
+
+    if (recognizedDetections.isNotEmpty) {
+      final lineById = <int, DishOrderLine>{
+        for (final line in orderLines)
+          if (line.product.id > 0) line.product.id: line,
+      };
+      final lineBySku = <String, DishOrderLine>{
+        for (final line in orderLines)
+          if (line.product.sku.trim().isNotEmpty)
+            line.product.sku.trim().toUpperCase(): line,
+      };
+      final lineByName = <String, DishOrderLine>{
+        for (final line in orderLines)
+          if (line.product.name.trim().isNotEmpty)
+            line.product.name.trim().toLowerCase(): line,
+      };
+
+      final detectionCountsByProduct = <int, int>{};
+      for (final d in recognizedDetections) {
+        if (d.productId > 0) {
+          detectionCountsByProduct[d.productId] =
+              (detectionCountsByProduct[d.productId] ?? 0) + 1;
+        }
+      }
+
+      final mappedLines = <DishOrderLine>[];
+      final mappedRects = <Rect?>[];
+      final mappedQtys = <int>[];
+      final mappedConfs = <double?>[];
+
+      for (final det in recognizedDetections) {
+        final skuKey = det.sku.trim().toUpperCase();
+        final nameKey = det.name.trim().toLowerCase();
+        final matched = (det.productId > 0 ? lineById[det.productId] : null) ??
+            (skuKey.isNotEmpty ? lineBySku[skuKey] : null) ??
+            (nameKey.isNotEmpty ? lineByName[nameKey] : null);
+        if (matched == null) continue;
+
+        final detCountForItem = matched.product.id > 0
+            ? (detectionCountsByProduct[matched.product.id] ?? 1)
+            : 1;
+        final boxQty = detCountForItem == 1 ? matched.qty : 1;
+        final boxConf = det.confidence > 0
+            ? det.confidence
+            : (det.detectionScore > 0
+                ? det.detectionScore
+                : matched.confidence);
+
+        mappedLines.add(matched);
+        mappedRects.add(det.normalizedBbox);
+        mappedQtys.add(boxQty);
+        mappedConfs.add(boxConf);
+      }
+
+      if (mappedLines.isNotEmpty) {
+        final fallbackBoxes = DishDetectedBox.buildDisplayBoxes(
+          lines: mappedLines,
+          category: category,
+          serverBboxes: mappedRects,
+        );
+        return [
+          for (var i = 0; i < fallbackBoxes.length; i++)
+            DishDetectedBox(
+              label: fallbackBoxes[i].label,
+              price: fallbackBoxes[i].price,
+              normalizedRect: fallbackBoxes[i].normalizedRect,
+              product: fallbackBoxes[i].product,
+              fallbackAsset: fallbackBoxes[i].fallbackAsset,
+              qty: mappedQtys[i],
+              confidence: mappedConfs[i],
+              isFromServerCoordinates: fallbackBoxes[i].isFromServerCoordinates,
+            ),
+        ];
+      }
+    }
+
+    return DishDetectedBox.buildDisplayBoxes(
+      lines: rawLines,
+      category: category,
+      serverBboxes: validItems.map((i) => i.normalizedBbox).toList(),
     );
   }
 
@@ -348,5 +564,6 @@ class RecognizeCartResultDto extends Equatable {
         totalItems,
         unrecognizedCount,
         items,
+        detections,
       ];
 }

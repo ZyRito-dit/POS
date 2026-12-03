@@ -25,6 +25,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color textMuted;
   final Color border;
   final Color borderStrong;
+  
 
   const AppPalette({
     required this.canvas,
