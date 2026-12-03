@@ -628,7 +628,7 @@ class _DishRecognitionScanScreenState
       _isLiveScanning = false;
       _isCapturedView = false;
       _isUnrecognizedVisible = false;
-      _outOfStockWarnings = const [];
+      _outOfStockWarnings = _findStockIssueLabels(_orderLines);
       _annotatedLoadFailed = false;
       _capturedImagePath = null;
       _annotatedImageUrl = null;
@@ -1896,6 +1896,7 @@ class _DishRecognitionScanScreenState
   }
 
   Widget _buildCaptureButton({required bool isShort, required bool isBusy}) {
+    final isRetake = _isCapturedView;
     return ElevatedButton.icon(
       onPressed: isBusy ? null : _handleCapturePressed,
       style: ElevatedButton.styleFrom(
@@ -1922,12 +1923,12 @@ class _DishRecognitionScanScreenState
               ),
             )
           : Icon(
-              Icons.photo_camera_outlined,
+              isRetake ? Icons.refresh_rounded : Icons.photo_camera_outlined,
               size: isShort ? 16 : 18,
               color: Colors.white,
             ),
       label: Text(
-        'Ambil Gambar',
+        isRetake ? 'Foto Ulang' : 'Ambil Gambar',
         style: TextStyle(
           fontFamily: 'Open Sans',
           fontWeight: FontWeight.w600,

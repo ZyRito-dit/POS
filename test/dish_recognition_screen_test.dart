@@ -2429,6 +2429,74 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Captured view labels left button as Foto Ulang, Gambar Berikutnya preserves first capture in Detail Pesanan with active camera, and Foto Ulang retakes cleanly',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              posRepositoryProvider.overrideWithValue(_StubPosRepository()),
+              dishRecognitionRepositoryProvider.overrideWithValue(
+                _StubDishRecognitionRepository(),
+              ),
+              dishCameraDriverProvider.overrideWithValue(
+                const _ReadyCameraDriver(
+                  deviceOrientation: DeviceOrientation.landscapeLeft,
+                  enableStreaming: true,
+                ),
+              ),
+            ],
+            child: const MaterialApp(
+              home: DishRecognitionScanScreen(
+                initialCategory: DishRecognitionCategory.satuan,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Live view: Ambil Gambar
+        expect(find.text('Ambil Gambar'), findsOneWidget);
+        expect(find.text('Foto Ulang'), findsNothing);
+
+        // Capture 1: Nasi Putih (10k) + Semur Daging Sapi (48k) -> 58k
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Foto Ulang'), findsOneWidget);
+        expect(find.text('Gambar Berikutnya'), findsOneWidget);
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Gambar Berikutnya keeps Capture 1 items in Detail Pesanan & returns to Live camera
+        await tester.tap(find.text('Gambar Berikutnya'));
+        await tester.pumpAndSettle();
+        expect(find.text('Ambil Gambar'), findsOneWidget);
+        expect(find.text('Foto Ulang'), findsNothing);
+        expect(find.text('Nasi Putih'), findsOneWidget);
+        expect(find.text('Semur Daging Sapi'), findsOneWidget);
+        expect(find.text('Rp 58.000'), findsOneWidget);
+
+        // Capture 2: Nasi Pilau (13k) + Kari Ayam Manis (38k) -> accumulated 109k
+        await tester.tap(find.text('Ambil Gambar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Foto Ulang'), findsOneWidget);
+        expect(find.text('Rp 109.000'), findsOneWidget);
+
+        // Foto Ulang cancels Capture 2 only, keeping Capture 1 (58k) intact
+        await tester.tap(find.text('Foto Ulang'));
+        await tester.pumpAndSettle();
+        expect(find.text('Ambil Gambar'), findsOneWidget);
+        expect(find.text('Nasi Putih'), findsOneWidget);
+        expect(find.text('Nasi Pilau'), findsNothing);
+        expect(find.text('Rp 58.000'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
 
