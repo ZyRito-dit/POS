@@ -5,6 +5,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
 import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
+import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
 
 /// Halaman Login Kato POS sesuai desain Figma dan referensi gambar.
 /// Responsif untuk layar HP (Mobile), Tablet, maupun Desktop dengan:
@@ -512,6 +513,94 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       height: 1.0,
                       letterSpacing: 0,
                     ),
+                  ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Pemisah visual sebelum akses cepat AI Dish Recognition
+            const Row(
+              children: [
+                Expanded(child: Divider(color: Color(0xFFE5E7EB), height: 1)),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    'atau',
+                    style: TextStyle(
+                      fontFamily: 'Open Sans',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF9CA3AF),
+                    ),
+                  ),
+                ),
+                Expanded(child: Divider(color: Color(0xFFE5E7EB), height: 1)),
+              ],
+            ),
+
+            const SizedBox(height: 16),
+
+            // Tombol Akses Langsung AI Dish Recognition tanpa perlu login
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  final router = GoRouter.maybeOf(context);
+                  if (router != null) {
+                    router.push(AppRoutes.dishRecognition);
+                  } else {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        settings: const RouteSettings(
+                          name: AppRoutes.dishRecognition,
+                        ),
+                        builder: (_) => const DishRecognitionScreen(),
+                      ),
+                    );
+                  }
+                },
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF5F3FF),
+                  foregroundColor: const Color(0xFF5247A1),
+                  side: const BorderSide(
+                    color: Color(0xFF5247A1),
+                    width: 1.3,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                ),
+                icon: SvgPicture.asset(
+                  'assets/Icons_SVG/icons_dish_recognition.svg',
+                  width: 20,
+                  height: 20,
+                  colorFilter: const ColorFilter.mode(
+                    Color(0xFF5247A1),
+                    BlendMode.srcIn,
+                  ),
+                  placeholderBuilder: (context) => const Icon(
+                    Icons.center_focus_weak_rounded,
+                    size: 20,
+                    color: Color(0xFF5247A1),
+                  ),
+                  errorBuilder: (context, error, stackTrace) => const Icon(
+                    Icons.center_focus_weak_rounded,
+                    size: 20,
+                    color: Color(0xFF5247A1),
+                  ),
+                ),
+                label: const Text(
+                  'AI Dish Recognition',
+                  style: TextStyle(
+                    fontFamily: 'Open Sans',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14.5,
+                    color: Color(0xFF5247A1),
+                    letterSpacing: 0,
                   ),
                 ),
               ),

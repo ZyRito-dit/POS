@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
+import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 
@@ -12,14 +14,15 @@ export 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart'
 /// Menampilkan pilihan kategori hidangan (Menu Paket dan Menu Satuan)
 /// dengan latar kurva ungu identik dengan halaman Login serta tata letak
 /// responsif untuk Tablet (side-by-side) dan Smartphone HP (vertikal/kompak).
-class DishRecognitionScreen extends StatefulWidget {
+class DishRecognitionScreen extends ConsumerStatefulWidget {
   const DishRecognitionScreen({super.key});
 
   @override
-  State<DishRecognitionScreen> createState() => _DishRecognitionScreenState();
+  ConsumerState<DishRecognitionScreen> createState() =>
+      _DishRecognitionScreenState();
 }
 
-class _DishRecognitionScreenState extends State<DishRecognitionScreen> {
+class _DishRecognitionScreenState extends ConsumerState<DishRecognitionScreen> {
   DishRecognitionCategory? _selectedCategory;
 
   void _handleBack(BuildContext context) {
@@ -28,7 +31,8 @@ class _DishRecognitionScreenState extends State<DishRecognitionScreen> {
       if (router.canPop()) {
         router.pop();
       } else {
-        router.go(AppRoutes.home);
+        final hasSession = ref.read(isAuthenticatedSessionProvider);
+        router.go(hasSession ? AppRoutes.home : AppRoutes.login);
       }
       return;
     }

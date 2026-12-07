@@ -22,7 +22,6 @@ class SidebarMenuItem {
 /// Daftar menu utama navigasi Kato POS di Drawer:
 /// 1. Katalog (icons_katalog.svg)
 /// 2. Transaksi (icons_transaksi.svg)
-/// 3. AI Dish Recognition (icons_dish_recognition.svg)
 const katoDrawerMenuItems = [
   SidebarMenuItem(
     index: 0,
@@ -35,12 +34,6 @@ const katoDrawerMenuItems = [
     label: 'Transaksi',
     svgPath: 'assets/Icons_SVG/icons_transaksi.svg',
     fallbackIcon: Icons.receipt_long_rounded,
-  ),
-  SidebarMenuItem(
-    index: 4,
-    label: 'AI Dish Recognition',
-    svgPath: 'assets/Icons_SVG/icons_dish_recognition.svg',
-    fallbackIcon: Icons.center_focus_weak_rounded,
   ),
 ];
 
@@ -57,12 +50,6 @@ const katoMenuItems = [
     label: 'Transaksi',
     svgPath: 'assets/Icons_SVG/icons_transaksi.svg',
     fallbackIcon: Icons.receipt_long_rounded,
-  ),
-  SidebarMenuItem(
-    index: 4,
-    label: 'AI Dish Recognition',
-    svgPath: 'assets/Icons_SVG/icons_dish_recognition.svg',
-    fallbackIcon: Icons.center_focus_weak_rounded,
   ),
 ];
 

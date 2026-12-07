@@ -964,7 +964,7 @@ void main() {
     );
 
     testWidgets(
-      'Drawer AI Dish Recognition -> Category -> Scan screen full flow (Tablet & Phone)',
+      'Login AI Dish Recognition -> Category -> Scan screen full flow without login (Tablet & Phone)',
       (WidgetTester tester) async {
         for (final size in [const Size(1280, 800), const Size(390, 844)]) {
           tester.view.physicalSize = size;
@@ -991,23 +991,10 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Login
-          await tester.enterText(
-            find.byType(TextFormField).first,
-            'kasir@katopos.id',
-          );
-          await tester.enterText(find.byType(TextFormField).last, 'password');
-          await tester.tap(find.text('Masuk'));
-          await tester.pump(const Duration(milliseconds: 350));
-          await tester.pumpAndSettle();
-
-          // Open Drawer
-          await tester.tap(find.byTooltip('Menu Utama'));
-          await tester.pumpAndSettle();
-
-          // Verify AI Dish Recognition exists in Drawer and tap it
+          // Verify AI Dish Recognition is on LoginScreen and tap it without logging in
           final menuFinder = find.text('AI Dish Recognition');
           expect(menuFinder, findsOneWidget);
+          await tester.ensureVisible(menuFinder);
           await tester.tap(menuFinder);
           await tester.pumpAndSettle();
 
@@ -1029,11 +1016,11 @@ void main() {
           expect(find.byType(DishRecognitionScanScreen), findsNothing);
           expect(find.byType(DishRecognitionScreen), findsOneWidget);
 
-          // Navigate back to HomeScreen via Kembali button
+          // Navigate back to LoginScreen via Kembali button
           await tester.tap(find.text('Kembali'));
           await tester.pumpAndSettle();
           expect(find.byType(DishRecognitionScreen), findsNothing);
-          expect(find.text('Kato & Co. Sudirman'), findsOneWidget);
+          expect(find.text('Masuk ke akun Anda'), findsOneWidget);
 
           container.dispose();
         }
@@ -2327,18 +2314,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Login -> Drawer -> AI Dish Recognition -> Menu Satuan
-        await tester.enterText(
-          find.byType(TextFormField).first,
-          'kasir@katopos.id',
-        );
-        await tester.enterText(find.byType(TextFormField).last, 'password');
-        await tester.tap(find.text('Masuk'));
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-
-        await tester.tap(find.byTooltip('Menu Utama'));
-        await tester.pumpAndSettle();
+        // LoginScreen -> AI Dish Recognition (tanpa login) -> Menu Satuan
+        await tester.ensureVisible(find.text('AI Dish Recognition'));
         await tester.tap(find.text('AI Dish Recognition'));
         await tester.pumpAndSettle();
         expect(find.byType(DishRecognitionScreen), findsOneWidget);
@@ -2373,10 +2350,10 @@ void main() {
         expect(find.text('Menu Paket'), findsOneWidget);
         expect(find.text('Menu Satuan'), findsOneWidget);
 
-        // Tombol Kembali dari DishRecognitionScreen tetap aman kembali ke HomeScreen
+        // Tombol Kembali dari DishRecognitionScreen kembali ke LoginScreen saat belum login
         await tester.tap(find.text('Kembali'));
         await tester.pumpAndSettle();
-        expect(find.text('Kato & Co. Sudirman'), findsOneWidget);
+        expect(find.text('Masuk ke akun Anda'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

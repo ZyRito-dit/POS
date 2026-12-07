@@ -37,14 +37,25 @@ final routerProvider = Provider<GoRouter>((ref) {
       final isLoginRoute = state.matchedLocation == AppRoutes.login;
       final isForgotPasswordRoute =
           state.matchedLocation == AppRoutes.forgotPassword;
+      const publicDishRoutes = {
+        AppRoutes.dishRecognition,
+        AppRoutes.dishRecognitionScan,
+        AppRoutes.paymentQris,
+        AppRoutes.paymentSuccess,
+      };
+      final isPublicDishRoute =
+          publicDishRoutes.contains(state.matchedLocation);
 
       // Already authenticated -> skip auth screens
       if (hasSession && (isLoginRoute || isForgotPasswordRoute)) {
         return AppRoutes.home;
       }
 
-      // Not authenticated -> allow auth routes, redirect protected routes to login
-      if (!hasSession && !isLoginRoute && !isForgotPasswordRoute) {
+      // Not authenticated -> allow auth & AI Dish Recognition flow, redirect other routes to login
+      if (!hasSession &&
+          !isLoginRoute &&
+          !isForgotPasswordRoute &&
+          !isPublicDishRoute) {
         return AppRoutes.login;
       }
 

@@ -367,7 +367,7 @@ void main() {
     expect(find.byType(KatoSidebar), findsOneWidget);
     expect(find.text('Katalog'), findsWidgets);
     expect(find.text('Transaksi'), findsWidgets);
-    expect(find.text('AI Dish Recognition'), findsOneWidget);
+    expect(find.text('AI Dish Recognition'), findsNothing);
     expect(find.text('Sinkronisasi'), findsOneWidget);
     expect(find.text('Keluar'), findsOneWidget);
     expect(find.byTooltip('Tutup Menu'), findsOneWidget);
