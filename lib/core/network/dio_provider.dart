@@ -42,6 +42,30 @@ class AuthTokenInterceptor extends Interceptor {
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
+    final isKioskEndpoint =
+        options.path.contains('/kiosk/') || options.path.startsWith('/kiosk');
+
+    if (isKioskEndpoint) {
+      // Kiosk routes authenticate strictly via X-Device-UUID & X-Device-Token
+      if (!options.headers.containsKey('X-Device-UUID') ||
+          options.headers['X-Device-UUID'] == null) {
+        final uuid = await _storage.read(key: AppConstants.kioskDeviceUuidKey);
+        if (uuid != null && uuid.isNotEmpty) {
+          options.headers['X-Device-UUID'] = uuid;
+        }
+      }
+      if (!options.headers.containsKey('X-Device-Token') ||
+          options.headers['X-Device-Token'] == null) {
+        final deviceToken =
+            await _storage.read(key: AppConstants.kioskDeviceTokenKey);
+        if (deviceToken != null && deviceToken.isNotEmpty) {
+          options.headers['X-Device-Token'] = deviceToken;
+        }
+      }
+      handler.next(options);
+      return;
+    }
+
     // Attach Bearer token if not explicitly provided or suppressed
     if (!options.headers.containsKey('Authorization') ||
         options.headers['Authorization'] == null) {
@@ -62,9 +86,10 @@ class AuthTokenInterceptor extends Interceptor {
     final requestOptions = err.requestOptions;
     final path = requestOptions.path;
 
-    // Filter out non-401s, auth routes, and already retried requests
+    // Filter out non-401s, auth routes, kiosk routes, and already retried requests
     final isAuthEndpoint = path.contains(AppConstants.refreshTokenEndpoint) ||
         path.contains(AppConstants.loginEndpoint);
+    final isKioskEndpoint = path.contains('/kiosk/') || path.startsWith('/kiosk');
     final isAlreadyRetried = requestOptions.extra['is_retry'] == true;
 
     // Prevent silent renewal on missing server token claims (e.g. Tenant ID / Outlet ID)
@@ -78,6 +103,7 @@ class AuthTokenInterceptor extends Interceptor {
 
     if (response?.statusCode == 401 &&
         !isAuthEndpoint &&
+        !isKioskEndpoint &&
         !isAlreadyRetried &&
         !isMissingClaim) {
       if (kDebugMode) {

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_scan_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
 
@@ -24,8 +25,11 @@ class DishRecognitionScreen extends ConsumerStatefulWidget {
 
 class _DishRecognitionScreenState extends ConsumerState<DishRecognitionScreen> {
   DishRecognitionCategory? _selectedCategory;
+  int _logoTapCount = 0;
+  DateTime? _lastLogoTapAt;
 
   void _handleBack(BuildContext context) {
+    if (ref.read(isKioskModeProvider)) return;
     final router = GoRouter.maybeOf(context);
     if (router != null) {
       if (router.canPop()) {
@@ -37,6 +41,68 @@ class _DishRecognitionScreenState extends ConsumerState<DishRecognitionScreen> {
       return;
     }
     Navigator.of(context).maybePop();
+  }
+
+  void _handleLogoTap() {
+    if (!ref.read(isKioskModeProvider)) return;
+    final now = DateTime.now();
+    if (_lastLogoTapAt == null ||
+        now.difference(_lastLogoTapAt!) > const Duration(seconds: 2)) {
+      _logoTapCount = 1;
+    } else {
+      _logoTapCount += 1;
+    }
+    _lastLogoTapAt = now;
+    if (_logoTapCount >= 5) {
+      _logoTapCount = 0;
+      _lastLogoTapAt = null;
+      _showExitKioskDialog();
+    }
+  }
+
+  Future<void> _showExitKioskDialog() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: const Text(
+          'Keluar dari Mode Kiosk?',
+          style: TextStyle(
+            fontFamily: 'Open Sans',
+            fontWeight: FontWeight.w700,
+            fontSize: 17,
+          ),
+        ),
+        content: const Text(
+          'Anda akan keluar dari tampilan Kiosk dan kembali ke halaman Login / Setup Perangkat.',
+          style: TextStyle(fontFamily: 'Open Sans', fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Keluar ke Login'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ref.read(kioskSetupServiceProvider).exitKioskMode();
+      if (!mounted) return;
+      final router = GoRouter.maybeOf(context);
+      if (router != null) {
+        router.go(AppRoutes.login);
+      } else {
+        Navigator.of(context).maybePop();
+      }
+    }
   }
 
   void _handleCategoryTap(DishRecognitionCategory category) {
@@ -127,6 +193,35 @@ class _DishRecognitionScreenState extends ConsumerState<DishRecognitionScreen> {
   }
 
   Widget _buildTopNavigationBar({required bool isShort}) {
+    final isKiosk = ref.watch(isKioskModeProvider);
+    if (isKiosk) {
+      final outletName = ref.watch(kioskConfigProvider)?.outletName;
+      return Align(
+        alignment: Alignment.centerRight,
+        child: (outletName != null && outletName.isNotEmpty)
+            ? Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: isShort ? 10 : 14,
+                  vertical: isShort ? 5 : 7,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(100),
+                ),
+                child: Text(
+                  outletName,
+                  style: const TextStyle(
+                    fontFamily: 'Open Sans',
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              )
+            : const SizedBox(height: 36),
+      );
+    }
+
     return Align(
       alignment: Alignment.centerLeft,
       child: Material(
@@ -180,14 +275,19 @@ class _DishRecognitionScreenState extends ConsumerState<DishRecognitionScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Image.asset(
-          'assets/Logo/LogoText.png',
-          height: logoHeight,
-          fit: BoxFit.contain,
-          errorBuilder: (context, error, stackTrace) => Icon(
-            Icons.storefront_rounded,
-            color: Colors.white,
-            size: logoHeight,
+        GestureDetector(
+          key: const ValueKey('kiosk-exit-logo-trigger'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _handleLogoTap,
+          child: Image.asset(
+            'assets/Logo/LogoText.png',
+            height: logoHeight,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stackTrace) => Icon(
+              Icons.storefront_rounded,
+              color: Colors.white,
+              size: logoHeight,
+            ),
           ),
         ),
         SizedBox(height: isShort ? 6 : 10),

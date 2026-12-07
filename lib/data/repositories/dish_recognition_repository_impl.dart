@@ -11,13 +11,20 @@ import 'package:pos_apps_umkm/data/models/recognize_dto.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/domain/repositories/dish_recognition_repository.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 
 /// Implementasi HTTP multipart untuk endpoint AI Recognize Products
-/// (`POST /api/v1/pos/recognize`).
+/// (`POST /api/v1/pos/recognize` atau `POST /api/v1/kiosk/recognize`).
 class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
   final Dio _dio;
+  final bool Function() _isKioskMode;
 
-  const DishRecognitionRepositoryImpl(this._dio);
+  const DishRecognitionRepositoryImpl(
+    this._dio, {
+    bool Function()? isKioskMode,
+  }) : _isKioskMode = isKioskMode ?? _defaultNonKiosk;
+
+  static bool _defaultNonKiosk() => false;
 
   @override
   Future<(DishRecognitionResult?, AppFailure?)> recognize({
@@ -60,8 +67,12 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
         fields['threshold'] = threshold.toString();
       }
 
+      final endpoint = _isKioskMode()
+          ? AppConstants.kioskRecognizeEndpoint
+          : AppConstants.posRecognizeEndpoint;
+
       final response = await _dio.post(
-        AppConstants.posRecognizeEndpoint,
+        endpoint,
         data: FormData.fromMap(fields),
         options: Options(
           contentType: Headers.multipartFormDataContentType,
@@ -257,5 +268,8 @@ class DishRecognitionRepositoryImpl implements DishRecognitionRepository {
 final dishRecognitionRepositoryProvider =
     Provider<DishRecognitionRepository>((ref) {
   final dio = ref.watch(dioProvider);
-  return DishRecognitionRepositoryImpl(dio);
+  return DishRecognitionRepositoryImpl(
+    dio,
+    isKioskMode: () => ref.read(isKioskModeProvider),
+  );
 });

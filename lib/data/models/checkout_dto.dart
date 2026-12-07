@@ -36,9 +36,9 @@ class CheckoutRequestDto {
     required this.items,
   });
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeOutletId = true}) {
     final map = <String, dynamic>{
-      'outlet_id': outletId,
+      if (includeOutletId) 'outlet_id': outletId,
       'payment_method': paymentMethod,
       'receipt_format': receiptFormat,
       'items': items.map((e) => e.toJson()).toList(),

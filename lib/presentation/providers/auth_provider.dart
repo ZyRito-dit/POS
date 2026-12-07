@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pos_apps_umkm/core/errors/app_failure.dart';
 import 'package:pos_apps_umkm/data/repositories/auth_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/auth_entity.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 
 /// Discriminated union for login form state.
@@ -242,8 +243,16 @@ void switchActiveOutlet(WidgetRef ref, Outlet newOutlet) {
   ref.read(posProductsProvider.notifier).fetchCatalog(outletId: newOutlet.id);
 }
 
-/// Session init provider checking stored tokens and restoring authenticated session.
+/// Session init provider checking stored tokens and restoring authenticated or Kiosk session.
 final sessionInitProvider = FutureProvider<bool>((ref) async {
+  // Prioritaskan Mode Kiosk jika perangkat sudah di-setup sebelumnya.
+  final isKioskRestored =
+      await ref.read(kioskSetupServiceProvider).restoreKioskSession();
+  if (isKioskRestored) {
+    ref.read(isAuthenticatedSessionProvider.notifier).state = false;
+    return false;
+  }
+
   final authRepo = ref.read(authRepositoryProvider);
   final hasStoredToken = await authRepo.hasValidSession();
   if (!hasStoredToken) {

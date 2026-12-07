@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/auth/forgot_password_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/auth/login_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/home/home_screen.dart';
@@ -30,6 +31,7 @@ abstract class AppRoutes {
 
 final routerProvider = Provider<GoRouter>((ref) {
   final hasSession = ref.watch(isAuthenticatedSessionProvider);
+  final isKioskMode = ref.watch(isKioskModeProvider);
 
   return GoRouter(
     initialLocation: AppRoutes.login,
@@ -37,25 +39,29 @@ final routerProvider = Provider<GoRouter>((ref) {
       final isLoginRoute = state.matchedLocation == AppRoutes.login;
       final isForgotPasswordRoute =
           state.matchedLocation == AppRoutes.forgotPassword;
-      const publicDishRoutes = {
+      const kioskAllowedRoutes = {
         AppRoutes.dishRecognition,
         AppRoutes.dishRecognitionScan,
         AppRoutes.paymentQris,
         AppRoutes.paymentSuccess,
       };
-      final isPublicDishRoute =
-          publicDishRoutes.contains(state.matchedLocation);
+      final isKioskRoute = kioskAllowedRoutes.contains(state.matchedLocation);
+
+      // Kiosk Mode active -> lock customer strictly inside AI Dish Recognition & QRIS flow
+      if (isKioskMode) {
+        if (!isKioskRoute) {
+          return AppRoutes.dishRecognition;
+        }
+        return null;
+      }
 
       // Already authenticated -> skip auth screens
       if (hasSession && (isLoginRoute || isForgotPasswordRoute)) {
         return AppRoutes.home;
       }
 
-      // Not authenticated -> allow auth & AI Dish Recognition flow, redirect other routes to login
-      if (!hasSession &&
-          !isLoginRoute &&
-          !isForgotPasswordRoute &&
-          !isPublicDishRoute) {
+      // Not authenticated & not in Kiosk mode -> only allow auth screens
+      if (!hasSession && !isLoginRoute && !isForgotPasswordRoute) {
         return AppRoutes.login;
       }
 

@@ -11,6 +11,7 @@ import 'package:pos_apps_umkm/core/network/dio_provider.dart';
 import 'package:pos_apps_umkm/core/utils/camera_frame_encoder.dart';
 import 'package:pos_apps_umkm/core/utils/live_scene_change_detector.dart';
 import 'package:pos_apps_umkm/data/repositories/dish_recognition_repository_impl.dart';
+import 'package:pos_apps_umkm/data/repositories/pos_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/dish_recognition_models.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 
@@ -1033,5 +1034,182 @@ void main() {
         expect(result.boxes[1].normalizedRect.bottom, closeTo(0.8, 0.001));
       },
     );
+
+    test(
+      'Kiosk Mode sends /kiosk/* endpoints, injects X-Device-UUID & X-Device-Token, omits outlet_id on /kiosk/checkout, and never triggers /auth/refresh on 401',
+      () async {
+        final pathsCalled = <String>[];
+        String? checkoutBody;
+        Map<String, dynamic>? lastHeaders;
+
+        final adapter = _RecordingMultipartAdapter((options) {
+          pathsCalled.add('${options.method} ${options.path}');
+          lastHeaders = Map<String, dynamic>.from(options.headers);
+
+          if (options.path == AppConstants.kioskRecognizeEndpoint) {
+            return ResponseBody.fromString(
+              jsonEncode({'success': false, 'message': 'Unauthorized'}),
+              401,
+              headers: {
+                Headers.contentTypeHeader: [Headers.jsonContentType],
+              },
+            );
+          }
+
+          if (options.path == AppConstants.kioskCheckoutEndpoint) {
+            checkoutBody = adapterDataToString(options.data);
+            return ResponseBody.fromString(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'sale_id': 77,
+                  'transaction_no': 'KIOSK-77',
+                  'outlet_name': 'Kato Kiosk',
+                  'cashier_name': 'Kiosk',
+                  'status': 'PENDING',
+                  'payment_status': 'UNPAID',
+                  'payment_method': 'QRIS',
+                  'total_amount': 15000,
+                  'paid_amount': 0,
+                  'change_amount': 0,
+                  'discount_amount': 0,
+                  'tax_amount': 0,
+                  'subtotal': 15000,
+                  'receipt_format': 'A',
+                  'created_at': DateTime.now().toIso8601String(),
+                  'items': const [],
+                },
+              }),
+              200,
+              headers: {
+                Headers.contentTypeHeader: [Headers.jsonContentType],
+              },
+            );
+          }
+
+          if (options.path == AppConstants.kioskInitiateQrisEndpoint(77) ||
+              options.path == AppConstants.kioskPaymentStatusEndpoint(88)) {
+            return ResponseBody.fromString(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'payment_id': 88,
+                  'sale_id': 77,
+                  'amount': 15000,
+                  'status': 'PENDING',
+                  'qr_payload': '000201KIOSK',
+                },
+              }),
+              200,
+              headers: {
+                Headers.contentTypeHeader: [Headers.jsonContentType],
+              },
+            );
+          }
+
+          if (options.path == AppConstants.kioskVerifyPaymentEndpoint(88)) {
+            return ResponseBody.fromString(
+              jsonEncode({
+                'success': true,
+                'data': {'status': 'PAID', 'message': 'Lunas'},
+              }),
+              200,
+              headers: {
+                Headers.contentTypeHeader: [Headers.jsonContentType],
+              },
+            );
+          }
+
+          return ResponseBody.fromString(
+            jsonEncode({
+              'success': true,
+              'message': 'OK',
+              'data': {'status': 'ONLINE'},
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+
+        final storage = _MemorySecureStorage({
+          AppConstants.kioskDeviceUuidKey: 'dev-uuid-xyz',
+          AppConstants.kioskDeviceTokenKey: 'dev-tok-xyz',
+          AppConstants.tokenKey: 'should-not-be-sent',
+        });
+        final dio = Dio(BaseOptions(baseUrl: 'https://pos.example.com/api/v1'))
+          ..httpClientAdapter = adapter;
+        dio.interceptors.add(
+          AuthTokenInterceptor(dio: dio, storage: storage, refreshDio: dio),
+        );
+
+        // 1. /kiosk/recognize 401 -> uses device headers, NO Bearer, NO /auth/refresh
+        final recognizeRepo = DishRecognitionRepositoryImpl(
+          dio,
+          isKioskMode: () => true,
+        );
+        final (_, recFailure) = await recognizeRepo.recognize(
+          imageBytes: Uint8List.fromList([1, 2, 3, 4]),
+          category: DishRecognitionCategory.satuan,
+        );
+        expect(recFailure, isA<InvalidCredentialsFailure>());
+        expect(pathsCalled, ['POST /kiosk/recognize']);
+        expect(lastHeaders?['X-Device-UUID'], 'dev-uuid-xyz');
+        expect(lastHeaders?['X-Device-Token'], 'dev-tok-xyz');
+        expect(lastHeaders?['Authorization'], isNull);
+
+        // 2. PosRepositoryImpl Kiosk endpoints
+        final posRepo = PosRepositoryImpl(dio, isKioskMode: () => true);
+        const item = CartItem(
+          product: PosProduct(
+            id: 5,
+            sku: 'SK-5',
+            name: 'Ayam Bakar',
+            basePrice: 15000,
+            categoryId: 1,
+            categoryName: 'Makanan',
+            stock: 10,
+            description: '',
+            packagingInfo: '',
+            imageUrl: '',
+          ),
+          qty: 1,
+        );
+
+        final (chk, chkErr) = await posRepo.checkout(
+          outletId: 99,
+          paymentMethod: 'CASH', // Forced to QRIS in kiosk mode
+          items: const [item],
+        );
+        expect(chkErr, isNull);
+        expect(chk?.saleId, 77);
+        final decodedBody = jsonDecode(checkoutBody!) as Map<String, dynamic>;
+        expect(decodedBody.containsKey('outlet_id'), isFalse);
+        expect(decodedBody['payment_method'], 'QRIS');
+
+        await posRepo.initiateQris(saleId: 77);
+        await posRepo.checkPaymentStatus(paymentId: 88);
+        final (isPaid, _, _) = await posRepo.verifyPayment(paymentId: 88);
+        expect(isPaid, isTrue);
+        await posRepo.cancelSale(saleId: 77, reason: 'test');
+        await posRepo.pingPos();
+
+        expect(pathsCalled, [
+          'POST /kiosk/recognize',
+          'POST /kiosk/checkout',
+          'POST /kiosk/sales/77/payments/qris',
+          'GET /kiosk/payments/88',
+          'POST /kiosk/payments/88/verify',
+          'POST /kiosk/sales/77/cancel',
+          'GET /kiosk/ping',
+        ]);
+      },
+    );
   });
+}
+
+String adapterDataToString(dynamic data) {
+  if (data is String) return data;
+  return jsonEncode(data);
 }

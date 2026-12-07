@@ -5,7 +5,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pos_apps_umkm/core/router/app_router.dart';
 import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
-import 'package:pos_apps_umkm/presentation/screens/pos/dish_recognition_screen.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 
 /// Halaman Login Kato POS sesuai desain Figma dan referensi gambar.
 /// Responsif untuk layar HP (Mobile), Tablet, maupun Desktop dengan:
@@ -24,6 +24,40 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
+  int _logoTapCount = 0;
+  DateTime? _lastLogoTapAt;
+
+  void _handleKioskLogoTap() {
+    final now = DateTime.now();
+    if (_lastLogoTapAt == null ||
+        now.difference(_lastLogoTapAt!) > const Duration(seconds: 2)) {
+      _logoTapCount = 1;
+    } else {
+      _logoTapCount += 1;
+    }
+    _lastLogoTapAt = now;
+    if (_logoTapCount >= 5) {
+      _logoTapCount = 0;
+      _lastLogoTapAt = null;
+      _showKioskSetupDialog();
+    }
+  }
+
+  Future<void> _showKioskSetupDialog() async {
+    final existing = ref.read(kioskConfigProvider);
+    final configured = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _KioskSetupDialog(
+        initialUuid: existing?.deviceUuid ?? '',
+        initialToken: existing?.deviceToken ?? '',
+      ),
+    );
+    if (configured == true && mounted) {
+      final router = GoRouter.maybeOf(context);
+      router?.go(AppRoutes.dishRecognition);
+    }
+  }
 
   @override
   void dispose() {
@@ -321,40 +355,50 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Icon Logo (50 x 50)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.asset(
-                'assets/Logo/logo_kato_pos.png',
-                width: isMobile ? 48 : 54,
-                height: isMobile ? 48 : 54,
-                fit: BoxFit.contain,
-                errorBuilder: (context, error, stackTrace) => Container(
-                  width: isMobile ? 48 : 54,
-                  height: isMobile ? 48 : 54,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF5247A1),
+            // Icon Logo (50 x 50) - Tap 5x untuk membuka Setup Perangkat Kiosk
+            GestureDetector(
+              key: const ValueKey('login-kiosk-logo-trigger'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _handleKioskLogoTap,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
                     borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/Logo/logo_kato_pos.png',
+                      width: isMobile ? 48 : 54,
+                      height: isMobile ? 48 : 54,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) => Container(
+                        width: isMobile ? 48 : 54,
+                        height: isMobile ? 48 : 54,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF5247A1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.storefront_rounded,
+                          color: Colors.white,
+                          size: 28,
+                        ),
+                      ),
+                    ),
                   ),
-                  child: const Icon(
-                    Icons.storefront_rounded,
-                    color: Colors.white,
-                    size: 28,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
+                  const SizedBox(height: 8),
 
-            // Title Logo: "Kato POS"
-            const Text(
-              'Kato POS',
-              style: TextStyle(
-                fontFamily: 'Open Sans',
-                fontWeight: FontWeight.w700,
-                fontSize: 20,
-                color: Color(0xFF5247A1),
-                letterSpacing: 0,
+                  // Title Logo: "Kato POS"
+                  const Text(
+                    'Kato POS',
+                    style: TextStyle(
+                      fontFamily: 'Open Sans',
+                      fontWeight: FontWeight.w700,
+                      fontSize: 20,
+                      color: Color(0xFF5247A1),
+                      letterSpacing: 0,
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 4),
@@ -513,94 +557,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       height: 1.0,
                       letterSpacing: 0,
                     ),
-                  ),
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // Pemisah visual sebelum akses cepat AI Dish Recognition
-            const Row(
-              children: [
-                Expanded(child: Divider(color: Color(0xFFE5E7EB), height: 1)),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    'atau',
-                    style: TextStyle(
-                      fontFamily: 'Open Sans',
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF9CA3AF),
-                    ),
-                  ),
-                ),
-                Expanded(child: Divider(color: Color(0xFFE5E7EB), height: 1)),
-              ],
-            ),
-
-            const SizedBox(height: 16),
-
-            // Tombol Akses Langsung AI Dish Recognition tanpa perlu login
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  final router = GoRouter.maybeOf(context);
-                  if (router != null) {
-                    router.push(AppRoutes.dishRecognition);
-                  } else {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        settings: const RouteSettings(
-                          name: AppRoutes.dishRecognition,
-                        ),
-                        builder: (_) => const DishRecognitionScreen(),
-                      ),
-                    );
-                  }
-                },
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: const Color(0xFFF5F3FF),
-                  foregroundColor: const Color(0xFF5247A1),
-                  side: const BorderSide(
-                    color: Color(0xFF5247A1),
-                    width: 1.3,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                ),
-                icon: SvgPicture.asset(
-                  'assets/Icons_SVG/icons_dish_recognition.svg',
-                  width: 20,
-                  height: 20,
-                  colorFilter: const ColorFilter.mode(
-                    Color(0xFF5247A1),
-                    BlendMode.srcIn,
-                  ),
-                  placeholderBuilder: (context) => const Icon(
-                    Icons.center_focus_weak_rounded,
-                    size: 20,
-                    color: Color(0xFF5247A1),
-                  ),
-                  errorBuilder: (context, error, stackTrace) => const Icon(
-                    Icons.center_focus_weak_rounded,
-                    size: 20,
-                    color: Color(0xFF5247A1),
-                  ),
-                ),
-                label: const Text(
-                  'AI Dish Recognition',
-                  style: TextStyle(
-                    fontFamily: 'Open Sans',
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14.5,
-                    color: Color(0xFF5247A1),
-                    letterSpacing: 0,
                   ),
                 ),
               ),
@@ -856,6 +812,163 @@ class _FocusableInputFieldState extends State<_FocusableInputField> {
                 ),
             ],
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _KioskSetupDialog extends ConsumerStatefulWidget {
+  final String initialUuid;
+  final String initialToken;
+
+  const _KioskSetupDialog({
+    required this.initialUuid,
+    required this.initialToken,
+  });
+
+  @override
+  ConsumerState<_KioskSetupDialog> createState() => _KioskSetupDialogState();
+}
+
+class _KioskSetupDialogState extends ConsumerState<_KioskSetupDialog> {
+  late final TextEditingController _uuidCtrl;
+  late final TextEditingController _tokenCtrl;
+  String? _dialogError;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _uuidCtrl = TextEditingController(text: widget.initialUuid);
+    _tokenCtrl = TextEditingController(text: widget.initialToken);
+  }
+
+  @override
+  void dispose() {
+    _uuidCtrl.dispose();
+    _tokenCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _isSaving = true;
+      _dialogError = null;
+    });
+
+    final (config, failure) =
+        await ref.read(kioskSetupServiceProvider).validateAndSaveKiosk(
+              deviceUuid: _uuidCtrl.text,
+              deviceToken: _tokenCtrl.text,
+            );
+    if (!mounted) return;
+    if (failure != null || config == null) {
+      setState(() {
+        _isSaving = false;
+        _dialogError = failure?.message ?? 'Koneksi ke server Kiosk gagal.';
+      });
+      return;
+    }
+
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      title: const Text(
+        'Setup Perangkat Kiosk',
+        style: TextStyle(
+          fontFamily: 'Open Sans',
+          fontWeight: FontWeight.w700,
+          fontSize: 18,
+          color: Color(0xFF1E1E1E),
+        ),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Masukkan Device UUID dan Device Token yang di-generate Admin dari web dashboard.',
+              style: TextStyle(
+                fontFamily: 'Open Sans',
+                fontSize: 12.5,
+                color: Color(0xFF6B7280),
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _uuidCtrl,
+              enabled: !_isSaving,
+              decoration: const InputDecoration(
+                labelText: 'Device UUID',
+                hintText: 'Contoh: 550e8400-e29b-41d4-a716-446655440000',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _tokenCtrl,
+              enabled: !_isSaving,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Device Token',
+                hintText: 'Masukkan Device Token',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            if (_dialogError != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Text(
+                  _dialogError!,
+                  style: const TextStyle(
+                    fontFamily: 'Open Sans',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFDC2626),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _submit,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF5247A1),
+            foregroundColor: Colors.white,
+          ),
+          child: _isSaving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('Simpan'),
         ),
       ],
     );

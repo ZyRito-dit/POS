@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:camera/camera.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:pos_apps_umkm/core/errors/app_failure.dart';
+import 'package:pos_apps_umkm/core/network/dio_provider.dart';
 import 'package:pos_apps_umkm/core/services/dish_camera_service.dart';
 import 'package:pos_apps_umkm/data/repositories/auth_repository_impl.dart';
 import 'package:pos_apps_umkm/data/repositories/dish_recognition_repository_impl.dart';
@@ -578,7 +582,9 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
 
         await tester.pumpWidget(
-          const MaterialApp(home: DishRecognitionScreen()),
+          const ProviderScope(
+            child: MaterialApp(home: DishRecognitionScreen()),
+          ),
         );
         await tester.pumpAndSettle();
 
@@ -632,7 +638,9 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
 
         await tester.pumpWidget(
-          const MaterialApp(home: DishRecognitionScreen()),
+          const ProviderScope(
+            child: MaterialApp(home: DishRecognitionScreen()),
+          ),
         );
         await tester.pumpAndSettle();
 
@@ -651,7 +659,9 @@ void main() {
           tester.view.devicePixelRatio = 1.0;
 
           await tester.pumpWidget(
-            const MaterialApp(home: DishRecognitionScreen()),
+            const ProviderScope(
+              child: MaterialApp(home: DishRecognitionScreen()),
+            ),
           );
           await tester.pumpAndSettle();
 
@@ -674,7 +684,9 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
 
         await tester.pumpWidget(
-          const MaterialApp(home: DishRecognitionScreen()),
+          const ProviderScope(
+            child: MaterialApp(home: DishRecognitionScreen()),
+          ),
         );
         await tester.pumpAndSettle();
 
@@ -964,14 +976,35 @@ void main() {
     );
 
     testWidgets(
-      'Login AI Dish Recognition -> Category -> Scan screen full flow without login (Tablet & Phone)',
+      'Login 5x logo tap -> Setup Perangkat Kiosk (/kiosk/ping) -> DishRecognitionScreen -> Scan -> 5x logo tap exit to Login (Tablet & Phone)',
       (WidgetTester tester) async {
         for (final size in [const Size(1280, 800), const Size(390, 844)]) {
           tester.view.physicalSize = size;
           tester.view.devicePixelRatio = 1.0;
 
+          final storage = _InMemorySecureStorage({});
+          String? pingUuid;
+          String? pingToken;
+          final mockDio = Dio(BaseOptions(baseUrl: 'https://pos.example.com/api/v1'))
+            ..httpClientAdapter = _KioskPingAdapter((options) {
+              pingUuid = options.headers['X-Device-UUID'] as String?;
+              pingToken = options.headers['X-Device-Token'] as String?;
+              return ResponseBody.fromString(
+                jsonEncode({
+                  'success': true,
+                  'data': {'outlet_id': 7, 'outlet_name': 'Kato Kiosk Sudirman'},
+                }),
+                200,
+                headers: {
+                  Headers.contentTypeHeader: [Headers.jsonContentType],
+                },
+              );
+            });
+
           final container = ProviderContainer(
             overrides: [
+              secureStorageProvider.overrideWithValue(storage),
+              dioProvider.overrideWithValue(mockDio),
               authRepositoryProvider.overrideWithValue(_StubAuthRepository()),
               posRepositoryProvider.overrideWithValue(_StubPosRepository()),
               dishRecognitionRepositoryProvider.overrideWithValue(
@@ -991,34 +1024,60 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Verify AI Dish Recognition is on LoginScreen and tap it without logging in
-          final menuFinder = find.text('AI Dish Recognition');
-          expect(menuFinder, findsOneWidget);
-          await tester.ensureVisible(menuFinder);
-          await tester.tap(menuFinder);
+          // Tap logo 5x on LoginScreen to open Setup Perangkat Kiosk popup
+          final logoTrigger = find.byKey(
+            const ValueKey('login-kiosk-logo-trigger'),
+          );
+          await tester.ensureVisible(logoTrigger);
+          for (var i = 0; i < 5; i++) {
+            await tester.tap(logoTrigger);
+          }
           await tester.pumpAndSettle();
 
-          // Verify navigated to DishRecognitionScreen
-          expect(find.byType(DishRecognitionScreen), findsOneWidget);
-          expect(find.text('Dish Recognition'), findsOneWidget);
-          expect(find.text('Pilih Kategori Hidangan'), findsOneWidget);
+          expect(find.text('Setup Perangkat Kiosk'), findsOneWidget);
+          await tester.enterText(
+            find.widgetWithText(TextField, 'Device UUID'),
+            'uuid-kiosk-001',
+          );
+          await tester.enterText(
+            find.widgetWithText(TextField, 'Device Token'),
+            'secret-token-001',
+          );
+          await tester.tap(find.text('Simpan'));
+          await tester.pumpAndSettle();
 
-          // Tap Menu Satuan to open DishRecognitionScanScreen via GoRouter
+          expect(pingUuid, 'uuid-kiosk-001');
+          expect(pingToken, 'secret-token-001');
+
+          // Redirects straight into DishRecognitionScreen (Kembali hidden in Kiosk mode)
+          expect(find.byType(DishRecognitionScreen), findsOneWidget);
+          expect(find.text('Pilih Kategori Hidangan'), findsOneWidget);
+          expect(find.text('Kato Kiosk Sudirman'), findsOneWidget);
+          expect(find.text('Kembali'), findsNothing);
+
+          // Tap Menu Satuan -> opens DishRecognitionScanScreen
           await tester.tap(find.text('Menu Satuan'));
           await tester.pumpAndSettle();
           expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
-          expect(find.text('Detail Pesanan'), findsOneWidget);
           expect(find.text('Ambil Gambar'), findsOneWidget);
 
-          // Navigate back to DishRecognitionScreen
+          // Back to DishRecognitionScreen
           await tester.tap(find.byTooltip('Kembali'));
           await tester.pumpAndSettle();
-          expect(find.byType(DishRecognitionScanScreen), findsNothing);
           expect(find.byType(DishRecognitionScreen), findsOneWidget);
 
-          // Navigate back to LoginScreen via Kembali button
-          await tester.tap(find.text('Kembali'));
+          // Hidden 5x logo tap on DishRecognitionScreen exits Kiosk mode -> LoginScreen
+          final exitTrigger = find.byKey(
+            const ValueKey('kiosk-exit-logo-trigger'),
+          );
+          for (var i = 0; i < 5; i++) {
+            await tester.tap(exitTrigger);
+          }
           await tester.pumpAndSettle();
+          expect(find.text('Keluar dari Mode Kiosk?'), findsOneWidget);
+          await tester.tap(find.text('Keluar ke Login'));
+          await tester.pumpAndSettle();
+
           expect(find.byType(DishRecognitionScreen), findsNothing);
           expect(find.text('Masuk ke akun Anda'), findsOneWidget);
 
@@ -2283,19 +2342,26 @@ void main() {
     );
 
     testWidgets(
-      'Completing QRIS payment from AI Dish Recognition shows PaymentSuccessScreen (Cetak Struk + Pilih Kategori Menu) and returns directly to DishRecognitionScreen (Menu Paket & Menu Satuan)',
+      'Kiosk Mode auto-restores on startup, skips fetchCatalog and /cancel on QRIS PAID, and returns to DishRecognitionScreen',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
+        final storage = _InMemorySecureStorage({
+          'nexsell_kiosk_device_uuid': 'stored-uuid-123',
+          'nexsell_kiosk_device_token': 'stored-token-123',
+          'nexsell_kiosk_outlet_id': '9',
+          'nexsell_kiosk_outlet_name': 'Kato Kiosk Restored',
+        });
+        final checkoutRepo = _CheckoutSuccessStubPosRepository();
+
         final container = ProviderContainer(
           overrides: [
+            secureStorageProvider.overrideWithValue(storage),
             authRepositoryProvider.overrideWithValue(_StubAuthRepository()),
-            posRepositoryProvider.overrideWithValue(
-              _CheckoutSuccessStubPosRepository(),
-            ),
+            posRepositoryProvider.overrideWithValue(checkoutRepo),
             dishRecognitionRepositoryProvider.overrideWithValue(
               _StubDishRecognitionRepository(),
             ),
@@ -2314,11 +2380,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // LoginScreen -> AI Dish Recognition (tanpa login) -> Menu Satuan
-        await tester.ensureVisible(find.text('AI Dish Recognition'));
-        await tester.tap(find.text('AI Dish Recognition'));
-        await tester.pumpAndSettle();
+        // App boots straight into DishRecognitionScreen in Kiosk Mode
         expect(find.byType(DishRecognitionScreen), findsOneWidget);
+        expect(find.text('Kato Kiosk Restored'), findsOneWidget);
+        expect(find.text('Kembali'), findsNothing);
 
         await tester.tap(find.text('Menu Satuan'));
         await tester.pumpAndSettle();
@@ -2331,7 +2396,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(QrisPaymentScreen), findsOneWidget);
 
-        // Pelunasan QRIS -> PaymentSuccessScreen dengan tombol Cetak Struk + Pilih Kategori Menu
+        final catalogCallsBeforePaid = checkoutRepo.getCatalogCallCount;
+
+        // Pelunasan QRIS -> PaymentSuccessScreen tanpa hit /pos/catalog atau /cancel
         await tester.tap(find.byType(QrisCodeDisplay));
         await tester.pump();
         await tester.pump();
@@ -2341,19 +2408,16 @@ void main() {
         expect(find.text('Cetak Struk'), findsOneWidget);
         expect(find.text('Pilih Kategori Menu'), findsOneWidget);
         expect(find.text('Kembali ke Katalog'), findsNothing);
+        expect(checkoutRepo.getCatalogCallCount, catalogCallsBeforePaid);
+        expect(checkoutRepo.cancelSaleCallCount, 0);
 
-        // Tap Pilih Kategori Menu -> langsung balik ke pemilihan Menu Paket & Menu Satuan
+        // Tap Pilih Kategori Menu -> kembali ke DishRecognitionScreen (tetap terkunci di Kiosk)
         await tester.tap(find.text('Pilih Kategori Menu'));
         await tester.pumpAndSettle();
         expect(find.byType(DishRecognitionScreen), findsOneWidget);
-        expect(find.text('Pilih Kategori Hidangan'), findsOneWidget);
         expect(find.text('Menu Paket'), findsOneWidget);
         expect(find.text('Menu Satuan'), findsOneWidget);
-
-        // Tombol Kembali dari DishRecognitionScreen kembali ke LoginScreen saat belum login
-        await tester.tap(find.text('Kembali'));
-        await tester.pumpAndSettle();
-        expect(find.text('Masuk ke akun Anda'), findsOneWidget);
+        expect(find.text('Kembali'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2478,6 +2542,36 @@ void main() {
 }
 
 class _CheckoutSuccessStubPosRepository extends _StubPosRepository {
+  int getCatalogCallCount = 0;
+  int cancelSaleCallCount = 0;
+
+  @override
+  Future<(List<PosProduct>?, AppFailure?)> getCatalog({
+    int? categoryId,
+    String? search,
+    int? outletId,
+    int page = 1,
+    int perPage = 50,
+  }) async {
+    getCatalogCallCount += 1;
+    return super.getCatalog(
+      categoryId: categoryId,
+      search: search,
+      outletId: outletId,
+      page: page,
+      perPage: perPage,
+    );
+  }
+
+  @override
+  Future<(bool, String?, AppFailure?)> cancelSale({
+    required int saleId,
+    String? reason,
+  }) async {
+    cancelSaleCallCount += 1;
+    return super.cancelSale(saleId: saleId, reason: reason);
+  }
+
   @override
   Future<(CheckoutResult?, AppFailure?)> checkout({
     int? saleId,
@@ -2543,5 +2637,71 @@ class _CheckoutSuccessStubPosRepository extends _StubPosRepository {
       ),
       null,
     );
+  }
+}
+
+class _KioskPingAdapter implements HttpClientAdapter {
+  final ResponseBody Function(RequestOptions options) responder;
+
+  _KioskPingAdapter(this.responder);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async =>
+      responder(options);
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _InMemorySecureStorage extends FlutterSecureStorage {
+  final Map<String, String> store;
+
+  _InMemorySecureStorage(this.store);
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      store[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      store.remove(key);
+    } else {
+      store[key] = value;
+    }
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    store.remove(key);
   }
 }

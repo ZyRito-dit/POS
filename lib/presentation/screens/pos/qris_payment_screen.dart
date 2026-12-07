@@ -8,6 +8,7 @@ import 'package:pos_apps_umkm/core/utils/formatters.dart';
 import 'package:pos_apps_umkm/data/repositories/pos_repository_impl.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/presentation/providers/auth_provider.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 import 'package:pos_apps_umkm/presentation/providers/pos_provider.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/payment_success_screen.dart';
 import 'package:pos_apps_umkm/presentation/screens/pos/widgets/payment_background_scaffold.dart';
@@ -64,6 +65,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
   Timer? _countdownTimer;
   Timer? _autoCloseTimer;
   bool _isProcessing = false;
+  bool _isPaid = false;
   bool _isExpired = false;
   bool _isCancelled = false;
 
@@ -123,6 +125,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
   }
 
   Future<void> _cancelActiveSaleOnServer({required String reason}) async {
+    if (_isPaid) return;
     final result = _qrisCheckoutResult;
     if (result == null) return;
     await ref.read(salesProvider.notifier).cancelSale(
@@ -134,7 +137,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
   void _onExpired() {
     _qrisPollTimer?.cancel();
     _countdownTimer?.cancel();
-    if (_isExpired || _isCancelled) return;
+    if (_isPaid || _isExpired || _isCancelled) return;
 
     setState(() {
       _isExpired = true;
@@ -152,7 +155,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
   void _onCancel() {
     _qrisPollTimer?.cancel();
     _countdownTimer?.cancel();
-    if (_isCancelled) return;
+    if (_isPaid || _isCancelled) return;
 
     setState(() {
       _isCancelled = true;
@@ -168,7 +171,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
   }
 
   Future<void> _handleSystemBack() async {
-    if (_isCancelled || _isExpired || _qrisCheckoutResult == null) {
+    if (_isPaid || _isCancelled || _isExpired || _qrisCheckoutResult == null) {
       _navigateBack();
       return;
     }
@@ -211,7 +214,8 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
         Navigator.of(context).pop();
       } else {
         try {
-          context.go(AppRoutes.home);
+          final isKiosk = ref.read(isKioskModeProvider);
+          context.go(isKiosk ? AppRoutes.dishRecognition : AppRoutes.home);
         } catch (_) {}
       }
     }
@@ -340,8 +344,12 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
 
   /// Penanganan saat pembayaran QRIS berhasil terkonfirmasi
   Future<void> _onPaymentSuccess({required SaleRecord saleRecord}) async {
-    if (_isCancelled || _isExpired) return;
+    if (_isPaid || _isCancelled || _isExpired) return;
+    _isPaid = true;
     _qrisPollTimer?.cancel();
+    _countdownTimer?.cancel();
+    _autoCloseTimer?.cancel();
+    final isKiosk = ref.read(isKioskModeProvider);
     final selectedOutlet = ref.read(selectedOutletProvider);
 
     // Pastikan status saleRecord adalah completed agar stok di-deduct
@@ -351,10 +359,13 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
     ref.read(salesProvider.notifier).addSale(completedRecord);
     ref.read(cartProvider.notifier).clear();
 
-    // Re-fetch katalog dari server agar jumlah stok terbaru langsung tersinkronisasi
-    ref.read(posProductsProvider.notifier).fetchCatalog(
-      outletId: selectedOutlet?.id,
-    );
+    // Pada mode kasir normal, re-fetch katalog /pos/catalog agar stok tersinkron;
+    // pada Mode Kiosk tanpa login kasir, jangan hit /pos/catalog.
+    if (!isKiosk) {
+      ref.read(posProductsProvider.notifier).fetchCatalog(
+            outletId: selectedOutlet?.id,
+          );
+    }
 
     // Auto-Print Struk jika printer thermal Bluetooth aktif
     final printerConfig = ref.read(printerConfigProvider);
@@ -409,7 +420,7 @@ class _QrisPaymentScreenState extends ConsumerState<QrisPaymentScreen> {
 
   /// Opsi simulasi pelunasan instan untuk pengujian lokal / sandbox
   Future<void> _simulateOrVerify() async {
-    if (_qrisInfo == null || _isCancelled || _isExpired) return;
+    if (_qrisInfo == null || _isPaid || _isCancelled || _isExpired) return;
 
     setState(() => _isProcessing = true);
     final repo = ref.read(posRepositoryProvider);

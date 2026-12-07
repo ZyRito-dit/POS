@@ -11,13 +11,20 @@ import 'package:pos_apps_umkm/data/models/notification_dto.dart';
 import 'package:pos_apps_umkm/data/models/pos_catalog_dto.dart';
 import 'package:pos_apps_umkm/domain/entities/pos_entities.dart';
 import 'package:pos_apps_umkm/domain/repositories/pos_repository.dart';
+import 'package:pos_apps_umkm/presentation/providers/kiosk_provider.dart';
 
 /// Implementasi konkret [PosRepository] yang berkomunikasi langsung dengan
-/// API backend Kato POS (`/api/v1/pos/catalog`, `/api/v1/products`, dan `/api/v1/categories`).
+/// API backend Kato POS (`/api/v1/pos/*` dan `/api/v1/kiosk/*`).
 class PosRepositoryImpl implements PosRepository {
   final Dio _dio;
+  final bool Function() _isKioskMode;
 
-  const PosRepositoryImpl(this._dio);
+  const PosRepositoryImpl(
+    this._dio, {
+    bool Function()? isKioskMode,
+  }) : _isKioskMode = isKioskMode ?? _defaultNonKiosk;
+
+  static bool _defaultNonKiosk() => false;
 
   @override
   Future<(List<PosProduct>?, AppFailure?)> getCatalog({
@@ -125,11 +132,12 @@ class PosRepositoryImpl implements PosRepository {
     final key = idempotencyKey ??
         'chk_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(999999)}';
 
+    final isKiosk = _isKioskMode();
     final dto = CheckoutRequestDto(
       saleId: saleId,
       outletId: outletId,
-      paymentMethod: paymentMethod,
-      cashReceived: cashReceived,
+      paymentMethod: isKiosk ? 'QRIS' : paymentMethod,
+      cashReceived: isKiosk ? null : cashReceived,
       receiptFormat: receiptFormat,
       items: items
           .map((item) => CheckoutItemRequestDto(
@@ -141,8 +149,10 @@ class PosRepositoryImpl implements PosRepository {
 
     try {
       final response = await _dio.post(
-        AppConstants.posCheckoutEndpoint,
-        data: dto.toJson(),
+        isKiosk
+            ? AppConstants.kioskCheckoutEndpoint
+            : AppConstants.posCheckoutEndpoint,
+        data: dto.toJson(includeOutletId: !isKiosk),
         options: Options(
           headers: {'Idempotency-Key': key},
         ),
@@ -176,8 +186,11 @@ class PosRepositoryImpl implements PosRepository {
         'qris_${saleId}_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(999999)}';
 
     try {
+      final endpoint = _isKioskMode()
+          ? AppConstants.kioskInitiateQrisEndpoint(saleId)
+          : AppConstants.initiateQrisEndpoint(saleId);
       final response = await _dio.post(
-        AppConstants.initiateQrisEndpoint(saleId),
+        endpoint,
         data: {'idempotency_key': key},
         options: Options(
           headers: {'Idempotency-Key': key},
@@ -208,9 +221,10 @@ class PosRepositoryImpl implements PosRepository {
     required int paymentId,
   }) async {
     try {
-      final response = await _dio.get(
-        AppConstants.paymentStatusEndpoint(paymentId),
-      );
+      final endpoint = _isKioskMode()
+          ? AppConstants.kioskPaymentStatusEndpoint(paymentId)
+          : AppConstants.paymentStatusEndpoint(paymentId);
+      final response = await _dio.get(endpoint);
 
       final raw = response.data;
       if (raw is Map<String, dynamic> && raw['data'] is Map<String, dynamic>) {
@@ -236,9 +250,10 @@ class PosRepositoryImpl implements PosRepository {
     required int paymentId,
   }) async {
     try {
-      final response = await _dio.post(
-        AppConstants.verifyPaymentEndpoint(paymentId),
-      );
+      final endpoint = _isKioskMode()
+          ? AppConstants.kioskVerifyPaymentEndpoint(paymentId)
+          : AppConstants.verifyPaymentEndpoint(paymentId);
+      final response = await _dio.post(endpoint);
 
       final raw = response.data;
       if (raw is Map<String, dynamic> && raw['data'] is Map<String, dynamic>) {
@@ -359,7 +374,10 @@ class PosRepositoryImpl implements PosRepository {
   @override
   Future<(PosConnectivity?, AppFailure?)> pingPos() async {
     try {
-      final response = await _dio.get(AppConstants.posPingEndpoint);
+      final endpoint = _isKioskMode()
+          ? AppConstants.kioskPingEndpoint
+          : AppConstants.posPingEndpoint;
+      final response = await _dio.get(endpoint);
       final raw = response.data;
       if (raw is Map<String, dynamic> && raw['data'] is Map<String, dynamic>) {
         final connectivity = PosConnectivity.fromJson(
@@ -389,8 +407,11 @@ class PosRepositoryImpl implements PosRepository {
         data['reason'] = reason.trim();
       }
 
+      final endpoint = _isKioskMode()
+          ? AppConstants.kioskCancelSaleEndpoint(saleId)
+          : AppConstants.cancelSaleEndpoint(saleId);
       final response = await _dio.post(
-        AppConstants.cancelSaleEndpoint(saleId),
+        endpoint,
         data: data,
       );
 
@@ -471,5 +492,8 @@ class PosRepositoryImpl implements PosRepository {
 /// Provider lazy singleton untuk [PosRepository].
 final posRepositoryProvider = Provider<PosRepository>((ref) {
   final dio = ref.watch(dioProvider);
-  return PosRepositoryImpl(dio);
+  return PosRepositoryImpl(
+    dio,
+    isKioskMode: () => ref.read(isKioskModeProvider),
+  );
 });
