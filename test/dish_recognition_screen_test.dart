@@ -1199,18 +1199,16 @@ void main() {
           greaterThanOrEqualTo(tabletFrameRect.height - 0.5),
         );
 
-        final tabletAiRect = tester.getRect(
+        expect(
           find.byKey(const ValueKey('live-ai-status-pill')),
+          findsNothing,
         );
         final tabletCategoryRect = tester.getRect(find.text('Menu Satuan'));
         final tabletCaptureRect = tester.getRect(find.text('Ambil Gambar'));
-        expect(tabletAiRect.top, greaterThanOrEqualTo(tabletStageRect.top));
-        expect(tabletAiRect.left, greaterThanOrEqualTo(tabletStageRect.left));
+        expect(tabletCategoryRect.top, greaterThanOrEqualTo(tabletStageRect.top));
         expect(tabletCategoryRect.right, lessThanOrEqualTo(tabletStageRect.right));
         expect(tabletCaptureRect.bottom, lessThanOrEqualTo(tabletStageRect.bottom));
-        expect(tabletAiRect.bottom, lessThan(tabletCaptureRect.top));
         expect(tabletCategoryRect.bottom, lessThan(tabletCaptureRect.top));
-        expect(tabletAiRect.right, lessThan(tabletCategoryRect.left));
         expect(tester.takeException(), isNull);
 
         // 2. Phone Portrait (390x844), Narrow Phone (320x640), Phone Landscape (844x360)
@@ -1271,17 +1269,16 @@ void main() {
           expect(renderSize.width, greaterThanOrEqualTo(frameRect.width - 0.5));
           expect(renderSize.height, greaterThanOrEqualTo(frameRect.height - 0.5));
 
-          final aiRect = tester.getRect(
+          expect(
             find.byKey(const ValueKey('live-ai-status-pill')),
+            findsNothing,
           );
           final categoryRect = tester.getRect(find.text('Menu Paket'));
           final captureRect = tester.getRect(find.text('Ambil Gambar'));
-          expect(aiRect.top, greaterThanOrEqualTo(stageRect.top));
+          expect(categoryRect.top, greaterThanOrEqualTo(stageRect.top));
           expect(categoryRect.right, lessThanOrEqualTo(stageRect.right));
           expect(captureRect.bottom, lessThanOrEqualTo(stageRect.bottom));
-          expect(aiRect.bottom, lessThan(captureRect.top));
           expect(categoryRect.bottom, lessThan(captureRect.top));
-          expect(aiRect.right, lessThan(categoryRect.left));
           expect(tester.takeException(), isNull);
         }
 
@@ -1336,7 +1333,7 @@ void main() {
     );
 
     testWidgets(
-      'Ready camera automatically resumes Live AI Siaga stream after Ambil Gambar fails on backend',
+      'Ready camera stays in manual shutter mode without auto-streaming after Ambil Gambar fails on backend',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -1381,8 +1378,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(activeController!.value.isStreamingImages, isTrue);
-        expect(find.text('Live AI Siaga'), findsOneWidget);
+        expect(activeController!.value.isStreamingImages, isFalse);
+        expect(find.byKey(const ValueKey('live-ai-status-pill')), findsNothing);
 
         await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
@@ -1391,10 +1388,8 @@ void main() {
           find.textContaining('gagal memproses gambar pada AI Recognizer'),
           findsOneWidget,
         );
-        // Must resume live stream ('Live AI Siaga'), not stall at 'Live Kamera'
-        expect(activeController!.value.isStreamingImages, isTrue);
-        expect(find.text('Live AI Siaga'), findsOneWidget);
-        expect(find.text('Live Kamera'), findsNothing);
+        expect(activeController!.value.isStreamingImages, isFalse);
+        expect(find.text('Ambil Gambar'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
@@ -1584,49 +1579,28 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(activeController, isNotNull);
-        expect(activeController!.value.isStreamingImages, isTrue);
-        expect(find.byKey(const ValueKey('live-ai-status-pill')), findsOneWidget);
-        expect(find.text('Live AI Siaga'), findsOneWidget);
+        expect(activeController!.value.isStreamingImages, isFalse);
+        expect(find.byKey(const ValueKey('live-ai-status-pill')), findsNothing);
+        expect(find.text('Live AI Siaga'), findsNothing);
 
-        // Emit a real-time camera stream frame without tapping "Ambil Gambar"
+        // Camera frames alone do NOT trigger any AI API call when auto-photo is disabled
         await tester.runAsync(() async {
           activeController!.emitSyntheticFrame(patternVariant: 1);
           await Future<void>.delayed(const Duration(milliseconds: 120));
         });
         await tester.pumpAndSettle();
-
-        expect(recognizerCalls.length, 1);
-        expect(recognizerCalls.first.$1, DishRecognitionCategory.satuan);
-        expect(recognizerCalls.first.$2, isNotNull);
-        expect(find.text('Live AI • 2 Terdeteksi'), findsOneWidget);
-        // Live Bounding Box + Detail Pesanan render both detected items in real time
-        expect(find.text('Nasi Putih'), findsNWidgets(2));
-        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
-        expect(find.text('Rp 58.000'), findsOneWidget);
-
-        // Stationary identical scene after cooldown does not retrigger API calls (Pattern 2)
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 1);
-          await Future<void>.delayed(const Duration(milliseconds: 60));
-          activeController!.emitSyntheticFrame(patternVariant: 1);
-          await Future<void>.delayed(const Duration(milliseconds: 40));
-        });
-        await tester.pumpAndSettle();
-        expect(recognizerCalls.length, 1);
-        expect(find.text('Rp 58.000'), findsOneWidget);
-
-        // Toggle pause Live AI cleanly
-        await tester.tap(find.byKey(const ValueKey('live-ai-status-pill')));
-        await tester.pumpAndSettle();
-        expect(find.text('Live AI Dijeda'), findsOneWidget);
+        expect(recognizerCalls, isEmpty);
         expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
 
-        // Manual "Ambil Gambar" still works: stops stream, captures photo, locks items
+        // Manual "Ambil Gambar" triggers AI recognition and locks detected items
         await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
-        expect(recognizerCalls.length, 2);
-        expect(recognizerCalls.last.$3, 'stub_captured_tray.jpg');
+        expect(recognizerCalls.length, 1);
+        expect(recognizerCalls.first.$1, DishRecognitionCategory.satuan);
+        expect(recognizerCalls.first.$3, 'stub_captured_tray.jpg');
         expect(find.text('Gambar Berikutnya'), findsOneWidget);
+        expect(find.text('Nasi Putih'), findsNWidgets(2));
+        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
         expect(find.text('Rp 58.000'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },

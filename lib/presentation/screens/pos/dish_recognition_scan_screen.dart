@@ -89,11 +89,10 @@ class _DishRecognitionScanScreenState
   bool _isCapturedView = false;
   bool _isUnrecognizedVisible = false;
   bool _annotatedLoadFailed = false;
-  bool _liveAutoDetectEnabled = true;
+  final bool _liveAutoDetectEnabled = false;
   bool _isStreamActive = false;
   bool _isLiveScanning = false;
   SceneTriggerPhase _scenePhase = SceneTriggerPhase.idle;
-  String? _liveStatusError;
   int _scanEpoch = 0;
 
   late final LiveSceneChangeDetector _sceneDetector;
@@ -197,28 +196,6 @@ class _DishRecognitionScanScreenState
     await _cameraSession.stopImageStream();
   }
 
-  void _toggleLiveAutoDetect() {
-    final nextEnabled = !_liveAutoDetectEnabled;
-    _scanEpoch += 1;
-    _sceneDetector.reset();
-    setState(() {
-      _liveAutoDetectEnabled = nextEnabled;
-      _liveStatusError = null;
-      _scenePhase = SceneTriggerPhase.idle;
-      _isLiveScanning = false;
-      if (!nextEnabled) {
-        _isStreamActive = false;
-        _liveBoxes = const [];
-        _liveLines = const [];
-      }
-    });
-    if (nextEnabled) {
-      _startLiveStreamDetection();
-    } else {
-      _cameraSession.stopImageStream();
-    }
-  }
-
   void _onCameraStreamFrame(CameraImage image) {
     if (!mounted ||
         !_liveAutoDetectEnabled ||
@@ -289,7 +266,6 @@ class _DishRecognitionScanScreenState
 
       if (failure != null) {
         _sceneDetector.markScanFailed(DateTime.now());
-        setState(() => _liveStatusError = failure.message);
         return;
       }
 
@@ -297,7 +273,6 @@ class _DishRecognitionScanScreenState
       final detectedLines = result?.effectiveLines ?? const <DishOrderLine>[];
       if (detectedLines.isEmpty && (result?.unrecognizedCount ?? 0) > 0) {
         setState(() {
-          _liveStatusError = null;
           _scenePhase = SceneTriggerPhase.idle;
           _liveLines = const [];
           _liveBoxes = const [];
@@ -323,7 +298,6 @@ class _DishRecognitionScanScreenState
       );
 
       setState(() {
-        _liveStatusError = null;
         _scenePhase = SceneTriggerPhase.idle;
         _isUnrecognizedVisible = false;
         _liveLines = detectedLines;
@@ -635,7 +609,6 @@ class _DishRecognitionScanScreenState
       _currentBoxes = const [];
       _liveBoxes = const [];
       _liveLines = const [];
-      _liveStatusError = null;
       _lastShotLines = const [];
       _scenePhase = SceneTriggerPhase.idle;
     });
@@ -911,21 +884,14 @@ class _DishRecognitionScanScreenState
           if (_hasBlockingModal)
             _buildStageAlertOverlay(isMobile: isMobile, isShort: isShort),
 
-          // 4. Baris Badge Status Live AI & Mode Kategori Aktif (timpa di atas frame kamera)
+          // 4. Tombol Mode Kategori Aktif di Pojok Kanan Atas (timpa di atas frame kamera)
           Positioned(
             top: isShort ? 10 : 14,
             left: isShort ? 12 : 16,
             right: isShort ? 12 : 16,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                if (!_isCapturedView &&
-                    !_hasBlockingModal &&
-                    _cameraState.status == DishCameraStatus.ready)
-                  Flexible(child: _buildLiveAiStatusPill(isShort: isShort))
-                else
-                  const SizedBox.shrink(),
-                const SizedBox(width: 8),
                 Material(
                   color: Colors.white,
                   elevation: 4,
@@ -960,86 +926,6 @@ class _DishRecognitionScanScreenState
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildLiveAiStatusPill({required bool isShort}) {
-    final hasError = _liveStatusError != null && _liveStatusError!.isNotEmpty;
-    final hasDetection = _liveLines.isNotEmpty;
-    final Color dotColor;
-    final String label;
-
-    if (!_liveAutoDetectEnabled) {
-      dotColor = const Color(0xFF9CA3AF);
-      label = 'Live AI Dijeda';
-    } else if (hasError) {
-      dotColor = const Color(0xFFEF4444);
-      label = 'Live AI: Gangguan Koneksi';
-    } else if (_isLiveScanning) {
-      dotColor = const Color(0xFF5247A1);
-      label = 'Live AI • Memindai...';
-    } else if (_scenePhase == SceneTriggerPhase.settling) {
-      dotColor = const Color(0xFFF59E0B);
-      label = 'Live AI • Menunggu Stabil...';
-    } else if (hasDetection) {
-      dotColor = const Color(0xFF22C55E);
-      label = 'Live AI • ${_liveLines.length} Terdeteksi';
-    } else if (_isStreamActive) {
-      dotColor = const Color(0xFF22C55E);
-      label = 'Live AI Siaga';
-    } else {
-      dotColor = const Color(0xFF5247A1);
-      label = 'Live Kamera';
-    }
-
-    return Material(
-      key: const ValueKey('live-ai-status-pill'),
-      color: Colors.black.withValues(alpha: 0.68),
-      elevation: 3,
-      shadowColor: Colors.black.withValues(alpha: 0.25),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(100),
-        side: BorderSide(
-          color: Colors.white.withValues(alpha: 0.18),
-        ),
-      ),
-      child: InkWell(
-        onTap: _toggleLiveAutoDetect,
-        borderRadius: BorderRadius.circular(100),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: isShort ? 10 : 14,
-            vertical: isShort ? 6 : 7,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: dotColor,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'Open Sans',
-                    fontWeight: FontWeight.w600,
-                    fontSize: isShort ? 11.5 : 12.5,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
