@@ -1578,14 +1578,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(activeController, isNotNull);
-        expect(activeController!.value.isStreamingImages, isFalse);
+        final ctrl = activeController!;
+        expect(ctrl.value.isStreamingImages, isFalse);
         expect(find.byKey(const ValueKey('live-ai-status-pill')), findsNothing);
         expect(find.text('Live AI Siaga'), findsNothing);
 
         // Camera frames alone do NOT trigger any AI API call when auto-photo is disabled
         await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 1);
+          ctrl.emitSyntheticFrame(patternVariant: 1);
           await Future<void>.delayed(const Duration(milliseconds: 120));
         });
         await tester.pumpAndSettle();
@@ -1661,8 +1661,8 @@ void main() {
         expect(find.text('Pilih ulang kategori'), findsOneWidget);
         expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
 
-        // 2. Dismiss popup -> back to live camera ready for manual capture
-        await tester.tap(find.text('Tutup'));
+        // 2. Dismiss popup via backdrop tap (inside camera stage below 64px topbar) -> back to live camera
+        await tester.tapAt(const Offset(20, 80));
         await tester.pumpAndSettle();
         expect(find.text('Menu tidak terdeteksi'), findsNothing);
         expect(find.text('Ambil Gambar'), findsOneWidget);
@@ -1905,7 +1905,6 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
-        _FakeCameraController? activeController;
         final slowSatuanCompleter =
             Completer<(DishRecognitionResult?, AppFailure?)>();
         final requestedCategories = <DishRecognitionCategory>[];
@@ -1916,10 +1915,8 @@ void main() {
             dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
             dishLiveScanCooldownProvider.overrideWithValue(Duration.zero),
             dishCameraDriverProvider.overrideWithValue(
-              _ReadyCameraDriver(
+              const _ReadyCameraDriver(
                 deviceOrientation: DeviceOrientation.landscapeLeft,
-                enableStreaming: true,
-                onControllerCreated: (ctrl) => activeController = ctrl,
               ),
             ),
             dishRecognizerProvider.overrideWithValue(
@@ -2043,9 +2040,9 @@ void main() {
         expect(find.text('Paket Ayam Bakar'), findsNWidgets(2));
         expect(find.text('Rp 38.000'), findsNWidgets(3));
 
-        // Edge bounding box must be clamped cleanly inside viewport bounds
+        // Edge bounding box must be clamped cleanly inside camera stage viewport bounds
         final viewportRect = tester.getRect(
-          find.byKey(const ValueKey('live-camera-viewport-frame')),
+          find.byKey(const ValueKey('dish-camera-stage')),
         );
         final labelRect = tester.getRect(find.text('Paket Ayam Bakar').first);
         expect(labelRect.right, lessThanOrEqualTo(viewportRect.right + 1.0));
@@ -2062,7 +2059,6 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
-        _FakeCameraController? activeController;
         const stockedRice = PosProduct(
           id: 9201,
           sku: 'DR-STN-001',
@@ -2127,10 +2123,8 @@ void main() {
             dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
             dishLiveScanCooldownProvider.overrideWithValue(Duration.zero),
             dishCameraDriverProvider.overrideWithValue(
-              _ReadyCameraDriver(
+              const _ReadyCameraDriver(
                 deviceOrientation: DeviceOrientation.landscapeLeft,
-                enableStreaming: true,
-                onControllerCreated: (ctrl) => activeController = ctrl,
               ),
             ),
             dishRecognizerProvider.overrideWithValue(
