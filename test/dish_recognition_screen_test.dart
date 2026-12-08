@@ -1607,7 +1607,7 @@ void main() {
     );
 
     testWidgets(
-      'Real-time stream auto-dismisses Menu tidak terdeteksi modal and clears detection automatically when tray is lifted or swapped',
+      'Manual shutter shows Menu tidak terdeteksi modal on unrecognized photo and recovers cleanly on Tutup / valid re-capture',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -1623,10 +1623,6 @@ void main() {
           ProviderScope(
             overrides: [
               posRepositoryProvider.overrideWithValue(_StubPosRepository()),
-              dishLiveSettleDurationProvider.overrideWithValue(Duration.zero),
-              dishLiveScanCooldownProvider.overrideWithValue(
-                const Duration(milliseconds: 10),
-              ),
               dishCameraDriverProvider.overrideWithValue(
                 _ReadyCameraDriver(
                   deviceOrientation: DeviceOrientation.landscapeLeft,
@@ -1655,35 +1651,23 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(activeController!.value.isStreamingImages, isFalse);
 
-        // 1. Unknown dish placed under camera -> popup appears while stream keeps watching
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 3);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
+        // 1. Capture unknown dish -> popup appears
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
 
-        expect(activeController!.value.isStreamingImages, isTrue);
         expect(find.text('Menu tidak terdeteksi'), findsOneWidget);
         expect(find.text('Pilih ulang kategori'), findsOneWidget);
         expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
 
-        // 2. Tray lifted -> items: [], unrecognizedCount: 0 -> popup auto-dismisses!
-        nextResult = const DishRecognitionResult.unrecognized(
-          unrecognizedCount: 0,
-        );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          activeController!.emitSyntheticFrame(patternVariant: 0);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
+        // 2. Dismiss popup -> back to live camera ready for manual capture
+        await tester.tap(find.text('Tutup'));
         await tester.pumpAndSettle();
-
         expect(find.text('Menu tidak terdeteksi'), findsNothing);
         expect(find.text('Ambil Gambar'), findsOneWidget);
 
-        // 3. Valid dish placed -> auto-detected with Live Bounding Box & Detail Pesanan
+        // 3. Valid dish captured manually -> bounding box & Detail Pesanan appear
         const validProduct = PosProduct(
           id: 9101,
           sku: 'DR-PKT-001',
@@ -1713,30 +1697,11 @@ void main() {
           totalItems: 1,
           grandTotal: 48000,
         );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          activeController!.emitSyntheticFrame(patternVariant: 1);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
 
         expect(find.text('Nasi Semur Daging Sapi'), findsNWidgets(2));
         expect(find.text('Rp 48.000'), findsNWidgets(3));
-
-        // 4. Valid tray lifted -> detection & live boxes clear automatically!
-        nextResult = const DishRecognitionResult.unrecognized(
-          unrecognizedCount: 0,
-        );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          activeController!.emitSyntheticFrame(patternVariant: 0);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
-        await tester.pumpAndSettle();
-
-        expect(find.text('Nasi Semur Daging Sapi'), findsNothing);
-        expect(find.text('Belum ada menu terdeteksi.'), findsOneWidget);
-        expect(find.text('Menu tidak terdeteksi'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -1842,32 +1807,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Step 1: 1 dish placed -> Rp 10.000
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 1);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
+        // Step 1: Capture 1 dish -> Rp 10.000
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
         expect(recognizerCallCount, 1);
         expect(find.text('Nasi Putih'), findsNWidgets(2));
         expect(find.text('Rp 10.000'), findsNWidgets(3));
 
-        // Stationary identical scene after cooldown does not fire redundant requests (Pattern 2)
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          activeController!.emitSyntheticFrame(patternVariant: 1);
-          await Future<void>.delayed(const Duration(milliseconds: 60));
-        });
+        // Step 2: Gambar Berikutnya + capture second dish (Semur Daging Sapi 48k) -> accumulated Rp 58.000
+        await tester.tap(find.text('Gambar Berikutnya'));
         await tester.pumpAndSettle();
-        expect(recognizerCallCount, 1);
-
-        // Step 2: Second dish added directly onto same tray without lifting first -> Rp 58.000
-        const twoLines = [
-          DishOrderLine(
-            product: rice,
-            qty: 1,
-            fallbackAsset: 'assets/images/dish_satuan_nasi.png',
-          ),
+        const beefOnly = [
           DishOrderLine(
             product: beef,
             qty: 1,
@@ -1876,63 +1826,51 @@ void main() {
         ];
         nextResult = DishRecognitionResult(
           isRecognized: true,
-          items: twoLines,
+          items: beefOnly,
           boxes: DishDetectedBox.buildDisplayBoxes(
-            lines: twoLines,
+            lines: beefOnly,
             category: DishRecognitionCategory.satuan,
           ),
-          totalItems: 2,
-          grandTotal: 58000,
+          totalItems: 1,
+          grandTotal: 48000,
         );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          activeController!.emitSyntheticFrame(patternVariant: 2);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
 
         expect(recognizerCallCount, 2);
-        expect(find.text('Nasi Putih'), findsNWidgets(2));
+        expect(find.text('Nasi Putih'), findsOneWidget);
         expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
         expect(find.text('Rp 58.000'), findsOneWidget);
 
-        // Step 3: Extra Rice added onto tray (total 2 Nasi + 1 Semur = Rp 68.000)
-        const threeQtyLines = [
+        // Step 3: Gambar Berikutnya + capture extra Rice -> total 2 Nasi + 1 Semur = Rp 68.000
+        await tester.tap(find.text('Gambar Berikutnya'));
+        await tester.pumpAndSettle();
+        const riceOnly = [
           DishOrderLine(
             product: rice,
-            qty: 2,
-            fallbackAsset: 'assets/images/dish_satuan_nasi.png',
-          ),
-          DishOrderLine(
-            product: beef,
             qty: 1,
-            fallbackAsset: 'assets/images/dish_satuan_ayam.png',
+            fallbackAsset: 'assets/images/dish_satuan_nasi.png',
           ),
         ];
         nextResult = DishRecognitionResult(
           isRecognized: true,
-          items: threeQtyLines,
+          items: riceOnly,
           boxes: DishDetectedBox.buildDisplayBoxes(
-            lines: threeQtyLines,
+            lines: riceOnly,
             category: DishRecognitionCategory.satuan,
           ),
-          totalItems: 3,
-          grandTotal: 68000,
+          totalItems: 1,
+          grandTotal: 10000,
         );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          activeController!.emitSyntheticFrame(patternVariant: 4);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
 
         expect(recognizerCallCount, 3);
-
-        expect(find.text('Nasi Putih (x2)'), findsNWidgets(2));
-        expect(find.text('Semur Daging Sapi'), findsNWidgets(2));
+        expect(find.text('Nasi Putih (x2)'), findsOneWidget);
+        expect(find.text('Semur Daging Sapi'), findsOneWidget);
         expect(find.text('Rp 68.000'), findsOneWidget);
 
-        // Step 4: Proceed directly to QRIS PaymentScreen with updated live total (no Cash)
+        // Step 4: Proceed directly to QRIS PaymentScreen with total (no Cash)
         await tester.tap(find.text('Proses Pembayaran'));
         await tester.pumpAndSettle();
         expect(find.byType(QrisPaymentScreen), findsOneWidget);
@@ -1950,11 +1888,11 @@ void main() {
         expect(find.text('Kembali'), findsOneWidget);
         expect(find.text('Ganti ke Tunai'), findsNothing);
 
-        // Step 5: Navigating back via Kembali resumes live detection stream automatically
+        // Step 5: Navigating back via Kembali returns cleanly to DishRecognitionScanScreen (manual mode)
         await tester.tap(find.text('Kembali'));
         await tester.pumpAndSettle();
         expect(find.byType(DishRecognitionScanScreen), findsOneWidget);
-        expect(activeController!.value.isStreamingImages, isTrue);
+        expect(activeController!.value.isStreamingImages, isFalse);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2054,10 +1992,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Trigger slow Satuan scan while still in Menu Satuan mode
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 1);
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        });
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pump();
         expect(requestedCategories, [DishRecognitionCategory.satuan]);
 
@@ -2066,11 +2001,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Menu Paket'), findsOneWidget);
 
-        // New Paket frame must scan immediately without stalling behind slow Satuan HTTP call
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 2);
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        });
+        // New Paket capture must scan immediately without stalling behind slow Satuan HTTP call
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
         expect(requestedCategories, [
           DishRecognitionCategory.satuan,
@@ -2228,11 +2160,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Live frame detects stocked Nasi Putih + out-of-stock Ayam Bakar Madu -> popup Stok Menu Habis appears
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 2);
-          await Future<void>.delayed(const Duration(milliseconds: 60));
-        });
+        // 1. Capture detects stocked Nasi Putih + out-of-stock Ayam Bakar Madu -> popup Stok Menu Habis appears
+        await tester.tap(find.text('Ambil Gambar'));
         await tester.pumpAndSettle();
 
         expect(find.text('Stok Menu Habis'), findsOneWidget);
@@ -2249,55 +2178,7 @@ void main() {
         expect(find.byType(QrisPaymentScreen), findsNothing);
         expect(find.text('Stok Menu Habis'), findsOneWidget);
 
-        // 3. Lifting tray in live mode auto-dismisses Stok Menu Habis popup
-        nextResult = const DishRecognitionResult.unrecognized(unrecognizedCount: 0);
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 0);
-          await Future<void>.delayed(const Duration(milliseconds: 60));
-        });
-        await tester.pumpAndSettle();
-        expect(find.text('Stok Menu Habis'), findsNothing);
-
-        // 4. Re-detect mixed tray, close modal, remove out-of-stock item, then pay cleanly via QRIS
-        nextResult = DishRecognitionResult(
-          isRecognized: true,
-          items: const [
-            DishOrderLine(
-              product: stockedRice,
-              qty: 1,
-              fallbackAsset: 'assets/images/dish_satuan_nasi.png',
-            ),
-            DishOrderLine(
-              product: outOfStockChicken,
-              qty: 1,
-              fallbackAsset: 'assets/images/dish_satuan_ayam.png',
-            ),
-          ],
-          boxes: DishDetectedBox.buildDisplayBoxes(
-            lines: const [
-              DishOrderLine(
-                product: stockedRice,
-                qty: 1,
-                fallbackAsset: 'assets/images/dish_satuan_nasi.png',
-              ),
-              DishOrderLine(
-                product: outOfStockChicken,
-                qty: 1,
-                fallbackAsset: 'assets/images/dish_satuan_ayam.png',
-              ),
-            ],
-            category: DishRecognitionCategory.satuan,
-          ),
-          totalItems: 2,
-          grandTotal: 35000,
-        );
-        await tester.runAsync(() async {
-          activeController!.emitSyntheticFrame(patternVariant: 2);
-          await Future<void>.delayed(const Duration(milliseconds: 60));
-        });
-        await tester.pumpAndSettle();
-        expect(find.text('Stok Menu Habis'), findsOneWidget);
-
+        // 3. Close modal, remove out-of-stock item, then pay cleanly via QRIS
         await tester.tap(find.text('Tutup'));
         await tester.pumpAndSettle();
 
