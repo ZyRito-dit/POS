@@ -908,7 +908,7 @@ class _KioskSetupDialogState extends ConsumerState<_KioskSetupDialog> {
               enabled: !_isSaving,
               decoration: const InputDecoration(
                 labelText: 'Device UUID',
-                hintText: 'Contoh: 550e8400-e29b-41d4-a716-446655440000',
+                hintText: 'Masukkan Device UUID',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
